@@ -2456,6 +2456,350 @@ Dashboard refresh ho raha hai.`);
     loadChart();
   </script>
   
+  <!-- ==================== SPICE NEST GEMINI AI CHAT WIDGET ==================== -->
+<style>
+  #gemini-chat-launcher {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    background: linear-gradient(135deg, #10b981 0%, #059669 50%, #047857 100%);
+    color: #fff;
+    border: 2px solid #34d399;
+    box-shadow: 0 10px 25px -3px rgba(16, 185, 129, 0.4), 0 0 15px rgba(52, 211, 153, 0.3);
+    padding: 12px 20px;
+    border-radius: 9999px;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    z-index: 99999;
+    user-select: none;
+    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  }
+  #gemini-chat-launcher:hover {
+    transform: translateY(-2px) scale(1.03);
+    box-shadow: 0 15px 30px -3px rgba(16, 185, 129, 0.5), 0 0 20px rgba(52, 211, 153, 0.4);
+  }
+  #gemini-chat-launcher .pulse-dot {
+    width: 8px;
+    height: 8px;
+    background: #a7f3d0;
+    border-radius: 50%;
+    box-shadow: 0 0 8px #a7f3d0;
+    animation: geminiPulse 2s infinite;
+  }
+  @keyframes geminiPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.5; transform: scale(1.3); }
+  }
+  #gemini-chat-modal {
+    position: fixed;
+    bottom: 84px;
+    right: 24px;
+    width: 420px;
+    max-width: calc(100vw - 32px);
+    height: 580px;
+    max-height: calc(100vh - 120px);
+    background: #0f172a;
+    border: 1px solid #334155;
+    border-radius: 18px;
+    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    display: none;
+    flex-direction: column;
+    z-index: 99999;
+    overflow: hidden;
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  }
+  #gemini-chat-modal.open {
+    display: flex;
+    animation: geminiModalSlideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes geminiModalSlideUp {
+    from { opacity: 0; transform: translateY(16px) scale(0.97); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .gemini-chat-header {
+    background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+    padding: 14px 18px;
+    border-bottom: 1px solid #334155;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .gemini-chat-body {
+    flex: 1;
+    padding: 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    background: #090d16;
+  }
+  .gemini-msg {
+    max-width: 86%;
+    padding: 10px 14px;
+    border-radius: 12px;
+    font-size: 13px;
+    line-height: 1.55;
+    word-break: break-word;
+    white-space: pre-wrap;
+  }
+  .gemini-msg.bot {
+    background: #1e293b;
+    color: #f1f5f9;
+    align-self: flex-start;
+    border: 1px solid #334155;
+    border-top-left-radius: 4px;
+  }
+  .gemini-msg.user {
+    background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+    color: #ffffff;
+    align-self: flex-end;
+    border-top-right-radius: 4px;
+    box-shadow: 0 4px 12px rgba(16, 185, 129, 0.25);
+  }
+  .gemini-msg.error {
+    background: #2d1215;
+    color: #fca5a5;
+    border: 1px solid #7f1d1d;
+    align-self: flex-start;
+  }
+  .gemini-quick-chips {
+    padding: 8px 14px;
+    background: #0f172a;
+    border-top: 1px solid #1e293b;
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .gemini-chip {
+    background: #1e293b;
+    color: #38bdf8;
+    border: 1px solid #334155;
+    padding: 5px 10px;
+    border-radius: 9999px;
+    font-size: 11px;
+    cursor: pointer;
+    font-weight: 600;
+    transition: all 0.2s;
+  }
+  .gemini-chip:hover {
+    background: #0284c7;
+    color: #ffffff;
+    border-color: #38bdf8;
+  }
+  .gemini-chat-footer {
+    padding: 12px 14px;
+    background: #0f172a;
+    border-top: 1px solid #1e293b;
+    display: flex;
+    gap: 8px;
+  }
+  .gemini-chat-input {
+    flex: 1;
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 10px 14px;
+    color: #f8fafc;
+    font-size: 13px;
+    outline: none;
+    font-family: inherit;
+  }
+  .gemini-chat-input:focus {
+    border-color: #10b981;
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+  }
+  .gemini-send-btn {
+    background: #10b981;
+    color: #fff;
+    border: none;
+    padding: 0 16px;
+    border-radius: 10px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.2s;
+    font-size: 13px;
+  }
+  .gemini-send-btn:hover:not(:disabled) {
+    background: #059669;
+  }
+  .gemini-send-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+</style>
+
+<!-- LAUNCHER BUTTON (Single JS listener attached below - no duplicate inline onclick) -->
+<button type="button" id="gemini-chat-launcher" aria-label="Open Gemini AI Assistant">
+  <span class="pulse-dot"></span>
+  <span>✨ Gemini AI Assistant</span>
+</button>
+
+<!-- CHAT MODAL -->
+<div id="gemini-chat-modal" role="dialog" aria-label="Spice Nest Gemini AI Assistant">
+  <div class="gemini-chat-header">
+    <div style="display:flex;align-items:center;gap:8px;">
+      <span style="font-size:18px;">🌶️</span>
+      <div>
+        <div style="font-size:13px;font-weight:700;color:#f8fafc;">Spice Nest AI Assistant</div>
+        <div id="gemini-model-status" style="font-size:11px;color:#10b981;display:flex;align-items:center;gap:4px;">
+          <span style="width:6px;height:6px;border-radius:50%;background:#10b981;display:inline-block;"></span>
+          Gemini AI Ready
+        </div>
+      </div>
+    </div>
+    <button type="button" id="gemini-chat-close" aria-label="Close chat" style="background:none;border:none;color:#94a3b8;font-size:18px;cursor:pointer;padding:4px 8px;">✕</button>
+  </div>
+
+  <div class="gemini-chat-body" id="gemini-chat-body">
+    <div class="gemini-msg bot">Namaste! 🙏 Mai aapka Spice Nest AI Assistant hoon.
+
+Aap mujhse pickles pricing, Meesho/Flipkart listing descriptions, competitor rates ya business strategies ke baare me kuch bhi pooch sakte hain!</div>
+  </div>
+
+  <!-- QUICK PROMPTS (Using safe data-prompt attributes) -->
+  <div class="gemini-quick-chips" id="gemini-quick-chips">
+    <button type="button" class="gemini-chip" data-prompt="Analyze today's pricing strategy for Spice Nest pickles.">📊 Pricing Strategy</button>
+    <button type="button" class="gemini-chip" data-prompt="Suggest a high-converting Flipkart title for Hot Lemon Pickle 500g.">✍️ Flipkart Title</button>
+    <button type="button" class="gemini-chip" data-prompt="How to increase Meesho orders for Kathiyawadi Garlic Pickle?">🚀 Boost Orders</button>
+    <button type="button" class="gemini-chip" data-prompt="Write a catchy Instagram caption for Spice Nest Achar.">📱 Social Caption</button>
+  </div>
+
+  <!-- INPUT -->
+  <div class="gemini-chat-footer">
+    <input type="text" id="gemini-input" class="gemini-chat-input" placeholder="Poochhein (Hindi / English)..." autocomplete="off">
+    <button type="button" id="gemini-send-btn" class="gemini-send-btn">Bhejein</button>
+  </div>
+</div>
+
+<script>
+  (function () {
+    if (window.__SPICENEST_GEMINI_INIT__) return;
+    window.__SPICENEST_GEMINI_INIT__ = true;
+
+    const chatHistory = [];
+    let isSending = false;
+
+    const launcher = document.getElementById('gemini-chat-launcher');
+    const modal = document.getElementById('gemini-chat-modal');
+    const closeBtn = document.getElementById('gemini-chat-close');
+    const input = document.getElementById('gemini-input');
+    const sendBtn = document.getElementById('gemini-send-btn');
+    const body = document.getElementById('gemini-chat-body');
+    const statusEl = document.getElementById('gemini-model-status');
+    const chipsContainer = document.getElementById('gemini-quick-chips');
+
+    function openChat() {
+      if (!modal) return;
+      modal.classList.add('open');
+      setTimeout(function () {
+        if (input) input.focus();
+      }, 60);
+    }
+
+    function closeChat() {
+      if (!modal) return;
+      modal.classList.remove('open');
+    }
+
+    function toggleChat() {
+      if (!modal) return;
+      if (modal.classList.contains('open')) {
+        closeChat();
+      } else {
+        openChat();
+      }
+    }
+
+    function appendMessage(role, text) {
+      const div = document.createElement('div');
+      div.className = 'gemini-msg ' + role;
+      div.textContent = text;
+      body.appendChild(div);
+      body.scrollTop = body.scrollHeight;
+      return div;
+    }
+
+    async function sendGeminiMsg(overrideText) {
+      if (isSending) return;
+      const text = (typeof overrideText === 'string' ? overrideText : input.value).trim();
+      if (!text) return;
+
+      isSending = true;
+      sendBtn.disabled = true;
+      input.value = '';
+      appendMessage('user', text);
+
+      const loadingDiv = appendMessage('bot', 'Thinking... ⏳');
+
+      try {
+        const resp = await fetch('/api/gemini/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: text,
+            history: chatHistory.slice(-6)
+          })
+        });
+        const data = await resp.json();
+        loadingDiv.remove();
+
+        if (resp.ok && data.status === 'OK') {
+          appendMessage('bot', data.reply);
+          chatHistory.push({ role: 'user', text: text });
+          chatHistory.push({ role: 'model', text: data.reply });
+          if (data.model && statusEl) {
+            statusEl.innerHTML = '<span style="width:6px;height:6px;border-radius:50%;background:#10b981;display:inline-block;"></span> ' + data.model + ' Active';
+          }
+        } else {
+          appendMessage('error', '⚠️ ' + (data.msg || 'Gemini API response failed'));
+        }
+      } catch (err) {
+        loadingDiv.remove();
+        appendMessage('error', '❌ Network Error: ' + err.message);
+      } finally {
+        isSending = false;
+        sendBtn.disabled = false;
+        if (modal.classList.contains('open')) {
+          input.focus();
+        }
+      }
+    }
+
+    if (launcher) launcher.addEventListener('click', toggleChat);
+    if (closeBtn) closeBtn.addEventListener('click', closeChat);
+    if (sendBtn) sendBtn.addEventListener('click', function () { sendGeminiMsg(); });
+    if (input) {
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          sendGeminiMsg();
+        }
+      });
+    }
+    if (chipsContainer) {
+      chipsContainer.addEventListener('click', function (e) {
+        const chip = e.target.closest('.gemini-chip');
+        if (!chip) return;
+        const prompt = chip.getAttribute('data-prompt');
+        if (prompt) sendGeminiMsg(prompt);
+      });
+    }
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && modal && modal.classList.contains('open')) {
+        closeChat();
+      }
+    });
+
+    window.toggleGeminiChat = toggleChat;
+    window.sendGeminiMsg = sendGeminiMsg;
+  })();
+</script>
   
 
     <script>
