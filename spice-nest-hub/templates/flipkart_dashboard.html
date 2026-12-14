@@ -248,163 +248,7 @@
     </div>
   </header>
 
-  <!-- Integration Mode Banner -->
-  <div class="mode-banner">
-    <div class="d-flex align-items-center gap-3">
-      <span class="badge" style="background: {% if data.is_live %}#065f46; color: #34d399;{% else %}#78350f; color: #fcd34d;{% endif %} padding: 6px 12px; font-size: 11px; font-weight: 700;">
-        {{ data.mode_title }}
-      </span>
-      <span>
-        {% if data.is_live %}
-        Connected to live Flipkart Seller API with auto-renewing OAuth Bearer Tokens.
-        {% else %}
-        Running with realistic simulated shipments. To connect live: Set <code>FLIPKART_APP_ID</code> and <code>FLIPKART_APP_SECRET</code> in environment.
-        {% endif %}
-      </span>
-    </div>
-    <div class="text-muted" style="font-size: 12px;">
-      Commission benchmark: <b>~22%</b> | RTO courier penalty: <b>₹65/item</b>
-    </div>
-  </div>
-
-  <!-- Executive P&L KPI Cards -->
-  <div class="row g-3 mb-4">
-    <!-- 1. Gross Revenue -->
-    <div class="col-md-6 col-lg-3">
-      <div class="kpi-card">
-        <div class="kpi-title">Gross Sales Revenue</div>
-        <div class="kpi-value">₹{{ "{:,.1f}".format(data.kpis.total_revenue) }}</div>
-        <div class="kpi-sub">{{ data.kpis.total_orders }} total processed orders</div>
-      </div>
-    </div>
-
-    <!-- 2. Net Profit / Loss -->
-    <div class="col-md-6 col-lg-3">
-      <div class="kpi-card" style="border-top: 3px solid {% if data.kpis.net_pnl > 0 %}#10b981{% else %}#ef4444{% endif %};">
-        <div class="kpi-title">Net Profit (Post-Deductions)</div>
-        <div class="kpi-value" style="color: {% if data.kpis.net_pnl > 0 %}#34d399{% else %}#f87171{% endif %};">
-          ₹{{ "{:,.1f}".format(data.kpis.net_pnl) }}
-        </div>
-        <div class="kpi-sub">
-          Net Margin: <b>{{ data.kpis.net_margin_pct }}%</b> | Product COGS: ₹{{ "{:,.0f}".format(data.kpis.total_cogs) }}
-        </div>
-      </div>
-    </div>
-
-    <!-- 3. Flipkart Commission -->
-    <div class="col-md-6 col-lg-3">
-      <div class="kpi-card">
-        <div class="kpi-title">Flipkart Deductions & Fees</div>
-        <div class="kpi-value" style="color: #60a5fa;">₹{{ "{:,.1f}".format(data.kpis.total_fee) }}</div>
-        <div class="kpi-sub">Marketplace commissions, fixed & collection fees</div>
-      </div>
-    </div>
-
-    <!-- 4. Returns & RTO Loss -->
-    <div class="col-md-6 col-lg-3">
-      <div class="kpi-card" style="border-top: 3px solid #f59e0b;">
-        <div class="kpi-title">Returns & RTO Penalties</div>
-        <div class="kpi-value" style="color: #fbbf24;">₹{{ "{:,.1f}".format(data.kpis.total_penalties) }}</div>
-        <div class="kpi-sub">
-          {{ data.kpis.rto_count }} RTOs (₹{{ "{:,.0f}".format(data.kpis.rto_loss) }}) + {{ data.kpis.return_count }} Customer Returns
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Visual Analytics Charts Section -->
-  <div class="row g-3 mb-4">
-    <!-- Chart 1: Month-wise Gross Sales vs Net Profit -->
-    <div class="col-lg-8">
-      <div class="kpi-card">
-        <div class="kpi-title mb-3">📈 Month-Wise Flipkart Revenue & Net Profit Trend (₹)</div>
-        <div style="height: 260px; position: relative;">
-          <canvas id="flipkartPnlChart"></canvas>
-        </div>
-      </div>
-    </div>
-
-    <!-- Chart 2: Order Fulfillment & Returns Breakdown -->
-    <div class="col-lg-4">
-      <div class="kpi-card">
-        <div class="kpi-title mb-3">📦 Shipment Status & Return Ratio</div>
-        <div style="height: 260px; position: relative;">
-          <canvas id="flipkartStatusDonut"></canvas>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Daily Flipkart Inventory & Price Movement Analysis Section -->
-  <div class="row g-3 mb-4">
-    <div class="col-12">
-      <div class="kpi-card" style="border: 1px solid rgba(40, 116, 240, 0.35); background: linear-gradient(135deg, rgba(15, 23, 42, 0.95), rgba(30, 41, 59, 0.85));">
-        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-          <div>
-            <div style="font-size: 16px; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 8px;">
-              <span>📊 Daily Flipkart Inventory & Price Movement Audit</span>
-              <span class="badge" style="background: rgba(40, 116, 240, 0.2); color: #60a5fa; border: 1px solid rgba(40, 116, 240, 0.4); font-size: 11px;">
-                {{ data.delta_summary.total_snapshots if data.delta_summary else 0 }} Snapshots Archived
-              </span>
-            </div>
-            <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
-              Daily JSON snapshot ke comparison se detect huye price hikes, price drops, out-of-stock aur delisted listings
-              {% if data.delta_summary and data.delta_summary.latest_snapshot_date %}
-                • Latest Snapshot: <b style="color: #38bdf8;">{{ data.delta_summary.latest_snapshot_date }}</b>
-              {% endif %}
-            </div>
-          </div>
-          <div class="d-flex gap-2">
-            <button type="button" class="btn-custom" style="background: #2874f0; color: #fff; border: none; cursor: pointer; padding: 6px 14px; border-radius: 8px; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px;" onclick="document.getElementById('flipkartJsonFileInput').click()">
-              📤 Upload Daily JSON
-            </button>
-          </div>
-        </div>
-
-        <!-- 4 Movement Stat Cards -->
-        <div class="row g-3 mb-3">
-          <div class="col-6 col-md-3">
-            <div style="background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.25); border-radius: 10px; padding: 12px; cursor: pointer;" onclick="filterDeltaTable('PRICE_HIKE')">
-              <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #f87171; letter-spacing: 0.5px;">🔺 Price Increased</div>
-              <div style="font-size: 24px; font-weight: 800; color: #f87171; margin-top: 4px;">{{ data.delta_summary.price_hikes_count if data.delta_summary else 0 }}</div>
-              <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">Product ke daam badh gaye</div>
-            </div>
-          </div>
-          <div class="col-6 col-md-3">
-            <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 10px; padding: 12px; cursor: pointer;" onclick="filterDeltaTable('PRICE_DROP')">
-              <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #34d399; letter-spacing: 0.5px;">🔻 Price Decreased</div>
-              <div style="font-size: 24px; font-weight: 800; color: #34d399; margin-top: 4px;">{{ data.delta_summary.price_drops_count if data.delta_summary else 0 }}</div>
-              <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">Product ke daam ghat gaye</div>
-            </div>
-          </div>
-          <div class="col-6 col-md-3">
-            <div style="background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.25); border-radius: 10px; padding: 12px; cursor: pointer;" onclick="filterDeltaTable('OUT_OF_STOCK')">
-              <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #fbbf24; letter-spacing: 0.5px;">⚠️ Out of Stock</div>
-              <div style="font-size: 24px; font-weight: 800; color: #fbbf24; margin-top: 4px;">{{ data.delta_summary.out_of_stock_count if data.delta_summary else 0 }}</div>
-              <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">Stock khatam ho gaya</div>
-            </div>
-          </div>
-          <div class="col-6 col-md-3">
-            <div style="background: rgba(168, 85, 247, 0.08); border: 1px solid rgba(168, 85, 247, 0.25); border-radius: 10px; padding: 12px; cursor: pointer;" onclick="filterDeltaTable('DELISTED')">
-              <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #c084fc; letter-spacing: 0.5px;">🚨 Delisted Listings</div>
-              <div style="font-size: 24px; font-weight: 800; color: #c084fc; margin-top: 4px;">{{ data.delta_summary.delisted_count if data.delta_summary else 0 }}</div>
-              <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">Catalog/List se nikal gaye</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Filter Pills for Changes Table -->
-        <div class="d-flex gap-2 mb-2 flex-wrap align-items-center">
-          <span style="font-size: 12px; font-weight: 600; color: var(--text-muted);">Filter Movement:</span>
-          <button type="button" class="btn btn-sm btn-outline-secondary delta-filter-btn active" onclick="filterDeltaTable('ALL', this)" style="font-size: 11px; padding: 3px 12px; border-radius: 20px;">All</button>
-          <button type="button" class="btn btn-sm btn-outline-danger delta-filter-btn" onclick="filterDeltaTable('PRICE_HIKE', this)" style="font-size: 11px; padding: 3px 12px; border-radius: 20px;">🔺 Price Hikes</button>
-          <button type="button" class="btn btn-sm btn-outline-success delta-filter-btn" onclick="filterDeltaTable('PRICE_DROP', this)" style="font-size: 11px; padding: 3px 12px; border-radius: 20px;">🔻 Price Drops</button>
-          <button type="button" class="btn btn-sm btn-outline-warning delta-filter-btn" onclick="filterDeltaTable('OUT_OF_STOCK', this)" style="font-size: 11px; padding: 3px 12px; border-radius: 20px;">⚠️ Out of Stock</button>
-          <button type="button" class="btn btn-sm btn-outline-info delta-filter-btn" onclick="filterDeltaTable('DELISTED', this)" style="font-size: 11px; padding: 3px 12px; border-radius: 20px;">🚨 Delisted</button>
-          <button type="button" class="btn btn-sm btn-outline-light delta-filter-btn" onclick="filterDeltaTable('NEW_LISTING', this)" style="font-size: 11px; padding: 3px 12px; border-radius: 20px;">🟢 New Listings</button>
-        </div>
-
-        <!-- Delta Changes Table -->
+<!-- Delta Changes Table -->
         <div class="table-responsive" style="max-height: 320px; overflow-y: auto; border: 1px solid #334155; border-radius: 8px;">
           <table class="table table-dark table-hover mb-0" id="deltaChangesTable" style="font-size: 12px; vertical-align: middle;">
             <thead style="position: sticky; top: 0; background: #0f172a; z-index: 2;">
@@ -481,6 +325,23 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- FLIPKART DAILY PRICE HISTORY CHART -->
+  <div class="table-container mb-4" style="padding:18px 20px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+      <div>
+        <h5 style="margin:0;font-weight:700;color:#fff;">📈 Flipkart Daily Price History Graph</h5>
+        <div id="fkChartTitle" style="font-size:12px;color:var(--text-muted);">Loading price trend...</div>
+      </div>
+      <select id="fkChartSelect" onchange="loadFlipkartChart(this.value)" style="background:#0f172a;border:1px solid #334155;color:#fff;padding:6px 12px;border-radius:8px;font-size:12px;max-width:340px;">
+        <option value="ALL">📊 All Flipkart Products (Avg Price)</option>
+        {% for item in data.catalog_items %}
+          <option value="{{ item.product_id }}">{{ item.name[:55] }} ({{ item.product_id }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div style="height:220px;position:relative;"><canvas id="fkPriceChart"></canvas></div>
   </div>
 
   <!-- Uploaded Flipkart Products Catalog Section (Photo 2 Detail) -->
@@ -637,110 +498,7 @@
   </div>
 
   <!-- Detailed Orders & Shipments Audit Table -->
-  <div class="table-container">
-    <div class="table-toolbar" style="display: block;">
-      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-        <div>
-          <h4 style="font-size: 16px; font-weight: 700; margin: 0; color: #fff;">
-            📦 Live Flipkart Order Transactions & P&L Audit
-          </h4>
-          <span id="orderCounter" class="badge bg-dark border border-secondary text-light mt-1">
-            Showing {{ data.recent_orders|length }} Orders
-          </span>
-        </div>
-        <div>
-          <button type="button" class="btn btn-sm btn-outline-secondary text-light" onclick="resetOrderFilters()">
-            🔄 Clear Filters
-          </button>
-        </div>
-      </div>
-
-      <!-- Filters Row -->
-      <div class="row g-2 align-items-center">
-        <div class="col-md-4">
-          <input type="text" id="orderSearch" class="w-100" placeholder="🔍 Search Order ID, Item ID, or Product..." oninput="filterOrdersTable()">
-        </div>
-        <div class="col-md-3">
-          <select id="statusFilter" class="w-100" onchange="filterOrdersTable()">
-            <option value="">All Fulfillment Statuses</option>
-            <option value="DELIVERED">Delivered</option>
-            <option value="SHIPPED">In Transit (Shipped)</option>
-            <option value="RTO">RTO (Courier Return)</option>
-            <option value="Customer Return">Customer Return</option>
-          </select>
-        </div>
-        <div class="col-md-3">
-          <select id="pnlFilter" class="w-100" onchange="filterOrdersTable()">
-            <option value="">All P&L Statuses</option>
-            <option value="PROFIT">Profitable Orders Only</option>
-            <option value="LOSS">Loss-Making Orders Only</option>
-          </select>
-        </div>
-      </div>
-    </div>
-
-    <div class="table-responsive">
-      <table id="ordersAuditTable">
-        <thead>
-          <tr>
-            <th>Order ID</th>
-            <th>Order Date</th>
-            <th>Product SKU</th>
-            <th>Qty</th>
-            <th style="text-align: right;">Selling Price</th>
-            <th style="text-align: right;">Flipkart Fee</th>
-            <th style="text-align: right;">Return Penalty</th>
-            <th style="text-align: center;">Fulfillment Status</th>
-            <th style="text-align: right;">Net P&L (₹)</th>
-            <th style="text-align: center;">Result</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for r in data.recent_orders %}
-          <tr data-status="{{ r.shipment_status }}" data-return="{{ r.return_type }}" data-pnl="{{ r.pnl_status }}">
-            <td>
-              <div style="font-weight: 700; color: #f3f4f6;">{{ r.order_id }}</div>
-              <div style="font-size: 11px; color: var(--text-muted); font-family: monospace;">{{ r.order_item_id }}</div>
-            </td>
-            <td>
-              <div>{{ r.order_date[:10] }}</div>
-              <div style="font-size: 11px; color: var(--text-muted);">{{ r.order_date[11:16] }}</div>
-            </td>
-            <td>
-              <div style="font-weight: 600; color: #e2e8f0;">{{ r.title }}</div>
-              <div style="font-size: 11px; color: #60a5fa; font-family: monospace;">{{ r.sku }}</div>
-            </td>
-            <td><b>{{ r.quantity }}</b></td>
-            <td style="text-align: right; font-weight: 700;">₹{{ "{:,.1f}".format(r.selling_price) }}</td>
-            <td style="text-align: right; color: #94a3b8;">₹{{ "{:,.1f}".format(r.marketplace_fee) }}</td>
-            <td style="text-align: right; color: {% if r.shipping_penalty > 0 %}#f87171{% else %}var(--text-muted){% endif %};">
-              {% if r.shipping_penalty > 0 %}₹{{ "{:,.0f}".format(r.shipping_penalty) }}{% else %}-{% endif %}
-            </td>
-            <td style="text-align: center;">
-              {% if 'RTO' in r.return_type %}
-              <span class="badge-rto">⚠️ RTO Return</span>
-              {% elif 'Customer' in r.return_type %}
-              <span class="badge-loss">🔄 Customer Return</span>
-              {% elif r.shipment_status == 'DELIVERED' %}
-              <span class="badge-delivered">✅ Delivered</span>
-              {% else %}
-              <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">🚚 In Transit</span>
-              {% endif %}
-            </td>
-            <td style="text-align: right; font-weight: 800; font-size: 14px; color: {% if r.net_pnl > 0 %}#34d399{% else %}#f87171{% endif %};">
-              ₹{{ "{:,.1f}".format(r.net_pnl) }}
-            </td>
-            <td style="text-align: center;">
-              <span class="{% if r.pnl_status == 'PROFIT' %}badge-profit{% else %}badge-loss{% endif %}">
-                {{ r.pnl_status }}
-              </span>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </div>
+  
 
   <!-- JavaScript Charts & Table Filtering -->
   <script>
@@ -919,8 +677,29 @@
       document.getElementById('pnlFilter').value = '';
       filterOrdersTable();
     }
+
+    let fkChart = null;
+    async function loadFlipkartChart(pid = 'ALL') {
+      try {
+        const res = await fetch('/api/flipkart/price-history?pid=' + encodeURIComponent(pid));
+        const d = await res.json();
+        document.getElementById('fkChartTitle').textContent = d.title || pid;
+        const ctx = document.getElementById('fkPriceChart').getContext('2d');
+        if (fkChart) fkChart.destroy();
+        fkChart = new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels: (d.timeline || []).map(x => x.dt),
+            datasets: [{ label: 'Selling Price (₹)', data: (d.timeline || []).map(x => x.price), borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.15)', fill: true, tension: 0.3, pointRadius: 4 }]
+          },
+          options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { ticks: { color: '#9ca3af' } }, y: { ticks: { color: '#9ca3af' } } } }
+        });
+      } catch (e) {}
+    }
+    document.addEventListener('DOMContentLoaded', () => loadFlipkartChart('ALL'));
   </script>
 
+  {% include '_gemini_widget.html' %}
 </body>
 </html>
 

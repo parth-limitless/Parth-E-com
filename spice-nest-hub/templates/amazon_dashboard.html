@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Spice Nest - Amazon Seller Catalog & Price Monitor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    :root { --bg:#0a0f1d; --card:#111827; --border:#1f2937; --text:#f9fafb; --muted:#9ca3af; --accent:#f59e0b; }
+    * { box-sizing: border-box; }
+    body { font-family:'Plus Jakarta Sans',system-ui,sans-serif; background:var(--bg); color:var(--text); padding:24px; max-width:1600px; margin:0 auto; }
+    header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px; padding-bottom:20px; border-bottom:1px solid #24324f; margin-bottom:24px; }
+    .kpi-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; margin-bottom:24px; }
+    .kpi-card { background:var(--card); border:1px solid var(--border); border-left:4px solid var(--accent); border-radius:14px; padding:18px 20px; }
+    .kpi-title { font-size:12px; font-weight:700; color:var(--muted); text-transform:uppercase; }
+    .kpi-value { font-size:26px; font-weight:800; color:#fff; margin-top:4px; }
+    .table-container { background:var(--card); border:1px solid var(--border); border-radius:14px; overflow:hidden; }
+    .table-toolbar { padding:16px 20px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th { background:#0f172a; color:var(--muted); font-size:11px; text-transform:uppercase; padding:12px 14px; text-align:left; border-bottom:1px solid var(--border); }
+    td { padding:12px 14px; border-bottom:1px solid #1e293b; vertical-align:middle; }
+    tr:hover td { background:#162033; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1 style="font-size:22px;font-weight:800;margin:0;color:#fff;">🟠 Amazon Store Catalog & Price Monitor</h1>
+      <div style="font-size:13px;color:var(--muted);">Spice Nest Amazon.in Storefront — Exact Selling Price, MRP, ASIN & Stock</div>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+      <a href="/" class="btn btn-sm btn-outline-light">⬅️ Home Hub</a>
+      <a href="/flipkart-seller" class="btn btn-sm btn-outline-info">🛍️ Flipkart</a>
+      <a href="/meesho-catalog" class="btn btn-sm btn-outline-danger">🌸 Meesho</a>
+      <input type="file" id="amazonJsonInput" accept=".json" style="display:none" onchange="uploadAmazonJson(this)">
+      <button class="btn btn-sm btn-warning fw-bold" onclick="document.getElementById('amazonJsonInput').click()">📤 Upload Amazon JSON</button>
+      <button class="btn btn-sm btn-outline-danger" onclick="clearAmazonCatalog()">🗑️ Clear Catalog Data</button>
+    </div>
+  </header>
+
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <div class="kpi-title">Total Amazon Products</div>
+      <div class="kpi-value">{{ summary.total }}</div>
+    </div>
+    <div class="kpi-card" style="border-left-color:#10b981;">
+      <div class="kpi-title">In Stock</div>
+      <div class="kpi-value" style="color:#34d399;">{{ summary.in_stock }}</div>
+    </div>
+    <div class="kpi-card" style="border-left-color:#ef4444;">
+      <div class="kpi-title">Out of Stock</div>
+      <div class="kpi-value" style="color:#f87171;">{{ summary.out_of_stock }}</div>
+    </div>
+    <div class="kpi-card" style="border-left-color:#3b82f6;">
+      <div class="kpi-title">Avg Selling Price</div>
+      <div class="kpi-value">₹{{ "{:,.0f}".format(summary.avg_price) }}</div>
+    </div>
+  </div>
+
+  <!-- AMAZON PRICE HISTORY CHART -->
+  <div class="table-container" style="margin-bottom:24px;padding:18px 20px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+      <div>
+        <h5 style="margin:0;font-weight:700;color:#fff;">📈 Amazon Daily Price History Graph</h5>
+        <div id="azChartTitle" style="font-size:12px;color:var(--muted);">Loading price trend...</div>
+      </div>
+      <select id="azChartSelect" onchange="loadAmazonChart(this.value)" style="background:#0f172a;border:1px solid #334155;color:#fff;padding:6px 12px;border-radius:8px;font-size:12px;max-width:340px;">
+        <option value="ALL">📊 All Amazon Products (Avg Price)</option>
+        {% for item in items %}
+          <option value="{{ item.product_id }}">{{ item.name[:55] }} ({{ item.product_id }})</option>
+        {% endfor %}
+        {% for w in watchlist %}
+          <option value="{{ w.asin }}">[Watchlist] {{ (w.name or w.asin)[:45] }} ({{ w.asin }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div style="height:220px;position:relative;"><canvas id="azPriceChart"></canvas></div>
+  </div>
+
+  {% if changes %}
+  <div class="table-container" style="margin-bottom:24px;border-color:#f59e0b;">
+    <div class="table-toolbar" style="background:#0f172a;">
+      <h5 style="margin:0;font-weight:700;color:#fbbf24;">🔔 Amazon Price Hikes & Drops ({{ changes|length }})</h5>
+    </div>
+    <div class="table-responsive" style="max-height:240px;overflow-y:auto;">
+      <table>
+        <thead><tr><th>TYPE</th><th>PRODUCT</th><th>OLD PRICE</th><th>NEW PRICE</th><th>CHANGE</th><th>DETECTED AT</th></tr></thead>
+        <tbody>
+          {% for c in changes %}
+          <tr>
+            <td>
+              {% if c.change_type == 'PRICE_HIKE' %}
+                <span class="badge" style="background:rgba(239,68,68,0.2);color:#f87171;">🔺 Price Hike</span>
+              {% else %}
+                <span class="badge" style="background:rgba(16,185,129,0.2);color:#34d399;">🔻 Price Drop</span>
+              {% endif %}
+            </td>
+            <td style="font-weight:600;color:#fff;">{{ c.name }} <small style="color:var(--muted);">({{ c.product_id }})</small></td>
+            <td style="color:var(--muted);">₹{{ "{:,.0f}".format(c.old_price) }}</td>
+            <td style="font-weight:700;color:#fff;">₹{{ "{:,.0f}".format(c.new_price) }}</td>
+            <td style="font-weight:700;color:{{ '#f87171' if c.diff_amount > 0 else '#34d399' }};">{{ '+' if c.diff_amount > 0 else '' }}₹{{ "{:,.0f}".format(c.diff_amount) }} ({{ c.pct_change }}%)</td>
+            <td style="font-size:11px;color:var(--muted);">{{ c.detected_at }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="table-container">
+    <div class="table-toolbar">
+      <div>
+        <h5 style="margin:0;font-weight:700;color:#fff;">📦 Uploaded Amazon Products Catalog (Total: {{ items|length }})</h5>
+      </div>
+      <input type="text" id="amazonSearch" oninput="filterAmazon()" placeholder="🔍 Search product or ASIN..." style="background:#0f172a;border:1px solid #334155;color:#fff;padding:7px 12px;border-radius:8px;font-size:13px;min-width:260px;">
+    </div>
+    <div class="table-responsive">
+      <table>
+        <thead>
+          <tr>
+            <th>IMG</th>
+            <th>PRODUCT NAME</th>
+            <th>ASIN / ID</th>
+            <th style="text-align:right;">SELLING PRICE</th>
+            <th style="text-align:right;">MRP</th>
+            <th style="text-align:center;">RATING</th>
+            <th style="text-align:center;">STOCK</th>
+            <th style="text-align:center;">AMAZON LINK</th>
+          </tr>
+        </thead>
+        <tbody id="amazonTbody">
+          {% if items %}
+            {% for item in items %}
+            <tr class="az-row" data-q="{{ (item.name ~ ' ' ~ item.product_id)|lower }}">
+              <td>
+                {% if item.image_url %}
+                  <img src="{{ item.image_url }}" style="width:40px;height:40px;object-fit:contain;border-radius:6px;background:#fff;padding:2px;">
+                {% else %}-{% endif %}
+              </td>
+              <td style="font-weight:600;color:#f3f4f6;">{{ item.name }}</td>
+              <td><span class="badge" style="background:#1e293b;color:#fbbf24;font-family:monospace;">{{ item.product_id }}</span></td>
+              <td style="text-align:right;font-weight:800;color:#34d399;">₹{{ "{:,.0f}".format(item.price or 0) }}</td>
+              <td style="text-align:right;color:var(--muted);text-decoration:line-through;">
+                {% if item.mrp and item.mrp > (item.price or 0) %}₹{{ "{:,.0f}".format(item.mrp) }}{% else %}-{% endif %}
+              </td>
+              <td style="text-align:center;color:#fbbf24;font-weight:700;">★ {{ item.rating or '4.2' }}</td>
+              <td style="text-align:center;">
+                {% if item.in_stock == 0 %}
+                  <span class="badge" style="background:rgba(239,68,68,0.2);color:#f87171;">⚠️ Out of Stock</span>
+                {% else %}
+                  <span class="badge" style="background:rgba(16,185,129,0.2);color:#34d399;">🟢 In Stock</span>
+                {% endif %}
+              </td>
+              <td style="text-align:center;">
+                {% if item.product_url %}
+                  <a href="{{ item.product_url }}" target="_blank" class="btn btn-sm" style="font-size:11px;padding:3px 8px;background:#1e293b;color:#38bdf8;border:1px solid #334155;">Open ↗</a>
+                {% else %}-{% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          {% else %}
+            <tr>
+              <td colspan="8" style="text-align:center;padding:32px;color:var(--muted);">
+                ℹ️ Abhi koi Amazon products upload nahi hue hain. Upar <b>"📤 Upload Amazon JSON"</b> button se upload karein.
+              </td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- EXTRA ASINs WATCHLIST SECTION -->
+  <div class="table-container" style="margin-top:24px;border-color:#3b82f6;">
+    <div class="table-toolbar" style="background:#0f172a;">
+      <div>
+        <h5 style="margin:0;font-weight:700;color:#60a5fa;">🎯 Extra ASINs Watchlist (Storefront se alag — {{ watchlist|length }} ASINs)</h5>
+        <div style="font-size:12px;color:var(--muted);">Naye ASINs paste karein aur rozana 1-click me live price check karein (main catalog delete nahi hoga)</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button id="btnRetryMissing" class="btn btn-sm btn-outline-warning fw-bold" onclick="checkWatchlist(true)">🔄 Retry Missing Only</button>
+        <button id="btnCheckWatchlist" class="btn btn-sm btn-primary fw-bold" onclick="checkWatchlist(false)">🔄 Check All Watchlist Prices</button>
+      </div>
+    </div>
+    <div style="padding:12px 20px;border-bottom:1px solid var(--border);display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#0b1220;">
+      <textarea id="watchlistAsinInput" rows="2" placeholder="ASINs paste karein (e.g. B0HQJKXM2H, B0HNKCJSCR)..." style="flex:1;min-width:260px;background:#0f172a;border:1px solid #334155;color:#fff;padding:8px 12px;border-radius:8px;font-size:12px;font-family:monospace;"></textarea>
+      <button class="btn btn-sm btn-outline-info fw-bold" onclick="addWatchlistAsins()">➕ Add ASINs</button>
+    </div>
+    <div class="table-responsive">
+      <table>
+        <thead>
+          <tr>
+            <th>IMG</th>
+            <th>PRODUCT NAME</th>
+            <th>ASIN</th>
+            <th style="text-align:right;">SELLING PRICE</th>
+            <th style="text-align:right;">MRP</th>
+            <th style="text-align:center;">STOCK</th>
+            <th style="text-align:center;">LAST CHECKED</th>
+            <th style="text-align:center;">LINK</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for w in watchlist %}
+          <tr>
+            <td>
+              {% if w.image_url %}
+                <img src="{{ w.image_url }}" style="width:38px;height:38px;object-fit:contain;border-radius:6px;background:#fff;padding:2px;">
+              {% else %}-{% endif %}
+            </td>
+            <td style="font-weight:600;color:#f3f4f6;">{{ w.name or w.asin }}</td>
+            <td><span class="badge" style="background:#1e293b;color:#60a5fa;font-family:monospace;">{{ w.asin }}</span></td>
+            <td style="text-align:right;font-weight:800;color:#34d399;">{% if w.price %}₹{{ "{:,.0f}".format(w.price) }}{% else %}-{% endif %}</td>
+            <td style="text-align:right;color:var(--muted);text-decoration:line-through;">{% if w.mrp and w.mrp > (w.price or 0) %}₹{{ "{:,.0f}".format(w.mrp) }}{% else %}-{% endif %}</td>
+            <td style="text-align:center;">
+              {% if w.in_stock == 0 %}
+                <span class="badge" style="background:rgba(239,68,68,0.2);color:#f87171;">⚠️ Out of Stock</span>
+              {% else %}
+                <span class="badge" style="background:rgba(16,185,129,0.2);color:#34d399;">🟢 In Stock</span>
+              {% endif %}
+            </td>
+            <td style="text-align:center;font-size:11px;color:var(--muted);">{{ w.last_checked or 'Pending' }}</td>
+            <td style="text-align:center;">
+              <a href="{{ w.product_url }}" target="_blank" class="btn btn-sm" style="font-size:11px;padding:3px 8px;background:#1e293b;color:#38bdf8;border:1px solid #334155;">Open ↗</a>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    async function addWatchlistAsins() {
+      const val = document.getElementById('watchlistAsinInput').value.trim();
+      if (!val) return alert('Pehle ASIN paste karein!');
+      const res = await fetch('/api/amazon/watchlist/add', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ asins: val })
+      });
+      const data = await res.json();
+      if (res.ok && data.status === 'OK') {
+        alert('✅ ' + data.added + ' ASINs Watchlist me add ho gaye!');
+        location.reload();
+      } else {
+        alert('Error: ' + (data.msg || 'Failed'));
+      }
+    }
+    async function checkWatchlist(onlyMissing = false) {
+      const btn = document.getElementById(onlyMissing ? 'btnRetryMissing' : 'btnCheckWatchlist');
+      btn.disabled = true;
+      btn.textContent = '⏳ Checking Amazon prices...';
+      try {
+        const res = await fetch('/api/amazon/watchlist/check', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ only_missing: onlyMissing })
+        });
+        const data = await res.json();
+        alert(`✅ Checked ${data.checked} ASINs | Updated: ${data.updated}`);
+        location.reload();
+      } catch (e) {
+        alert('Check failed: ' + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = onlyMissing ? '🔄 Retry Missing Only' : '🔄 Check All Watchlist Prices';
+      }
+    }
+    function filterAmazon() {
+      const q = (document.getElementById('amazonSearch').value || '').toLowerCase();
+      document.querySelectorAll('.az-row').forEach(r => {
+        r.style.display = r.getAttribute('data-q').includes(q) ? '' : 'none';
+      });
+    }
+    let azChart = null;
+    async function loadAmazonChart(asin = 'ALL') {
+      try {
+        const res = await fetch('/api/amazon/price-history?asin=' + encodeURIComponent(asin));
+        const d = await res.json();
+        document.getElementById('azChartTitle').textContent = d.title || asin;
+        const ctx = document.getElementById('azPriceChart').getContext('2d');
+        if (azChart) azChart.destroy();
+        azChart = new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels: (d.timeline || []).map(x => x.dt),
+            datasets: [{ label: 'Selling Price (₹)', data: (d.timeline || []).map(x => x.price), borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,0.15)', fill: true, tension: 0.3, pointRadius: 4 }]
+          },
+          options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { ticks: { color: '#9ca3af' } }, y: { ticks: { color: '#9ca3af' } } } }
+        });
+      } catch (e) {}
+    }
+    document.addEventListener('DOMContentLoaded', () => loadAmazonChart('ALL'));
+    async function uploadAmazonJson(input) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const res = await fetch('/api/amazon/upload-json', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (res.ok && data.status === 'SUCCESS') {
+          alert('✅ Amazon JSON uploaded! Total products: ' + (data.total_items || data.count || 'OK'));
+          location.reload();
+        } else {
+          alert('Upload Error: ' + (data.error || data.msg || 'Failed'));
+        }
+      } catch (e) {
+        alert('Upload failed: ' + e.message);
+      }
+    }
+    async function clearAmazonCatalog() {
+      if (!confirm('Kya aap saara Amazon catalog data clear karna chahte hain?')) return;
+      const res = await fetch('/api/amazon/clear-catalog', { method: 'POST' });
+      const data = await res.json();
+      if (res.ok) {
+        alert(data.message || 'Cleared!');
+        location.reload();
+      }
+    }
+  </script>
+  {% include '_gemini_widget.html' %}
+</body>
+</html>

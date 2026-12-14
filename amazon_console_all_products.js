@@ -1,242 +1,185 @@
-// ==============================================================================
-// 🌶️ SPICE NEST - AMAZON ALL-PRODUCTS COMPLETE STORE CRAWLER & AUTO-SYNC (v1.0)
-// ==============================================================================
-// KAISE CHALAYEIN:
-// 1. Amazon par apni Brand/Search ya Storefront page kholein:
-//    👉 https://www.amazon.in/s?k=Spice+Nest
-// 2. F12 dabayein (Console tab kholein)
-// 3. Neeche diya gaya poora code paste karke ENTER dabayein.
-//
-// YEH SCRIPT:
-// - Background multi-page fetcher se Page 1, Page 2, Page 3... sabhi pages ek sath scan karta hai.
-// - KISI BHI CART YA HEADER BUTTON KO TOUCH NAHI KARTA (Zero accidental clicks).
-// - Sabhi Amazon products, ASIN, exact selling prices, MRP, ratings aur images capture karta hai.
-// - `amazon_all_products_YYYY-MM-DD.json` file automatically download kar deta hai!
-// - Spice Nest Hub (localhost:5000) me direct sync kar deta hai!
-// ==============================================================================
-
+// Spice Nest Hub - Amazon Storefront ALL Categories + ALL Variants Deep Scraper (F12 Console)
+// Open: https://www.amazon.in/stores/page/54C3EB80-81B4-4B00-A314-8F6B1E20955A
+// Paste in F12 -> Console -> Enter. Scans all category tabs + expands all Flavour/Pack variants per ASIN.
 (async () => {
-  console.clear();
-  console.log("%c🌶️ SPICE NEST AMAZON ALL-PRODUCTS AUTO-CRAWLER STARTED (v1.0)", "color: #ff9900; font-weight: bold; font-size: 16px;");
+  const HUB_API = "http://localhost:5000/api/amazon/upload-json";
+  const DELAY_MS = 300;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-  const STORE_URL = "https://www.amazon.in/s?k=Spice+Nest";
+  const items = new Map();       // asin -> product object
+  const queuedAsins = new Set(); // all ASINs to fetch PDP for
+  const visitedAsins = new Set();
 
-  // 1. Safety Check: If user is on Cart or Checkout, redirect to Search
-  const currentUrl = window.location.href.toLowerCase();
-  if (currentUrl.includes("/cart") || currentUrl.includes("/gp/cart") || currentUrl.includes("/buy/")) {
-    const go = confirm(
-      "⚠️ DHYAN DEIN!\n\nAap abhi Amazon Cart/Checkout page par hain.\n\nKya aap Spice Nest Search page par jana chahte hain?\n(OK dabane par Search page khul jayega)"
-    );
-    if (go) {
-      window.location.href = STORE_URL;
-    }
-    return;
-  }
-
-  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-  const items = new Map();
-
-  // 2. On-screen floating progress banner
-  let banner = document.getElementById("spicenest-amz-banner");
-  if (!banner) {
-    banner = document.createElement("div");
-    banner.id = "spicenest-amz-banner";
-    banner.style.position = "fixed";
-    banner.style.top = "15px";
-    banner.style.right = "15px";
-    banner.style.zIndex = "9999999";
-    banner.style.backgroundColor = "#0f172a";
-    banner.style.color = "#ffffff";
-    banner.style.padding = "14px 20px";
-    banner.style.borderRadius = "12px";
-    banner.style.boxShadow = "0 10px 25px -5px rgba(0, 0, 0, 0.5)";
-    banner.style.fontFamily = "system-ui, -apple-system, sans-serif";
-    banner.style.fontSize = "13px";
-    banner.style.fontWeight = "600";
-    banner.style.lineHeight = "1.5";
-    banner.style.minWidth = "320px";
-    banner.style.border = "2px solid #ff9900";
-    document.body.appendChild(banner);
-  }
-
-  const updateBanner = (msg, count = items.size) => {
-    banner.innerHTML = `
-      <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
-        <span style="color: #ff9900; font-size: 14px; font-weight:700;">📦 Amazon Auto-Sync</span>
-        <span style="background: #ff9900; color:#000; padding: 2px 8px; border-radius: 9999px; font-size: 11px; font-weight:700;">Active</span>
-      </div>
-      <div style="color: #38bdf8; font-size: 13px; margin: 4px 0;">${msg}</div>
-      <div style="color: #94a3b8; font-size: 11px; margin-top: 4px;">📦 Total Captured: <b style="color: #10b981; font-size: 15px;">${count}</b> Products</div>
-    `;
+  const extractAsin = (str) => {
+    const m = (str || "").match(/\/dp\/([A-Z0-9]{10})/i) || (str || "").match(/[?&]asin=([A-Z0-9]{10})/i);
+    return m ? m[1].toUpperCase() : "";
   };
 
-  // 3. Extract items from any DOM root
-  const extractFromRoot = (rootDoc) => {
-    let countBefore = items.size;
-
-    // Search Result Cards
-    const resultCards = Array.from(rootDoc.querySelectorAll(
-      "div[data-component-type='s-search-result'], div.s-result-item[data-asin], div[data-asin]"
-    )).filter(el => {
-      const asin = el.getAttribute("data-asin");
-      return asin && asin.length === 10 && !asin.startsWith("000");
-    });
-
-    resultCards.forEach(el => {
-      const asin = el.getAttribute("data-asin");
-      if (items.has(asin)) return;
-
-      // Title
-      let title = "";
-      const titleEl = el.querySelector("h2 a span, h2 span, .a-size-medium, .a-size-base-plus, [class*='title']");
-      if (titleEl) {
-        title = (titleEl.innerText || titleEl.textContent || "").trim();
-      } else {
-        const imgEl = el.querySelector("img[alt]");
-        if (imgEl && imgEl.alt && imgEl.alt.length > 3) title = imgEl.alt.trim();
+  const collectAsinsFromDoc = (doc) => {
+    let added = 0;
+    for (const el of doc.querySelectorAll("[data-asin], a[href*='/dp/']")) {
+      const a1 = (el.getAttribute("data-asin") || "").trim().toUpperCase();
+      const a2 = extractAsin(el.getAttribute("href") || "");
+      const asin = /^[A-Z0-9]{10}$/.test(a1) ? a1 : a2;
+      if (asin && !asin.startsWith("000") && !queuedAsins.has(asin)) {
+        queuedAsins.add(asin);
+        added++;
       }
+    }
+    return added;
+  };
 
-      if (!title || title.length < 3) return;
+  const parsePrice = (txt) => {
+    const m = (txt || "").replace(/,/g, "").match(/₹\s*(\d+(?:\.\d+)?)/) || (txt || "").replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
+    return m ? parseFloat(m[1]) : 0;
+  };
 
-      // Selling Price
-      let price = null;
-      const offscreen = el.querySelector(".a-price:not(.a-text-price) .a-offscreen, .a-price .a-offscreen");
-      if (offscreen) {
-        const m = (offscreen.innerText || offscreen.textContent || "").match(/₹\s*([0-9,]+(?:\.\d+)?)/);
-        if (m) price = parseFloat(m[1].replace(/,/g, ''));
+  const parsePdpHtml = (html, asin) => {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const titleEl = doc.querySelector("#productTitle, h1#title span, h1 span");
+    const name = (titleEl ? titleEl.textContent : "").replace(/\s+/g, " ").trim();
+
+    // Selling Price (buybox / corePrice)
+    const priceEl = doc.querySelector(
+      "#corePriceDisplay_desktop_feature_div .a-price:not(.a-text-price) .a-offscreen, " +
+      "#corePrice_feature_div .a-price:not(.a-text-price) .a-offscreen, " +
+      ".apexPriceToPay .a-offscreen, .a-price:not(.a-text-price) .a-offscreen"
+    );
+    let price = priceEl ? parsePrice(priceEl.textContent) : 0;
+    if (!price) {
+      const whole = doc.querySelector("#corePriceDisplay_desktop_feature_div .a-price-whole, .a-price-whole");
+      if (whole) price = parsePrice(whole.textContent);
+    }
+
+    // MRP
+    const mrpEl = doc.querySelector(
+      "#corePriceDisplay_desktop_feature_div .a-text-price .a-offscreen, " +
+      "#corePrice_feature_div .a-text-price .a-offscreen, " +
+      ".basisPrice .a-text-price .a-offscreen"
+    );
+    let mrp = mrpEl ? parsePrice(mrpEl.textContent) : price;
+    if (mrp < price) mrp = price;
+
+    // Rating & Reviews
+    const rMatch = ((doc.querySelector("#acrPopover, span[data-hook='rating-out-of-text']") || {}).textContent || "").match(/(\d\.\d)/);
+    const rating = rMatch ? parseFloat(rMatch[1]) : 4.2;
+    const revMatch = ((doc.querySelector("#acrCustomerReviewText") || {}).textContent || "").match(/([\d,]+)/);
+    const review_count = revMatch ? parseInt(revMatch[1].replace(/,/g, ""), 10) : 0;
+
+    // Image & Stock
+    const imgEl = doc.querySelector("#landingImage, #imgBlkFront, img[data-old-hires]");
+    const img = imgEl ? (imgEl.getAttribute("data-old-hires") || imgEl.getAttribute("src") || "") : "";
+    const availTxt = ((doc.querySelector("#availability") || {}).textContent || "").toLowerCase();
+    const in_stock = !/(currently unavailable|out of stock|sold out)/i.test(availTxt);
+
+    // Discover sibling Flavour + Pack Size ASINs from dimensionToAsinMap & #twister
+    const siblings = new Set();
+    const mapMatch = html.match(/"dimensionToAsinMap"\s*:\s*(\{[^}]+\})/);
+    if (mapMatch) {
+      for (const m of mapMatch[1].matchAll(/"([A-Z0-9]{10})"/g)) siblings.add(m[1]);
+    }
+    for (const el of doc.querySelectorAll("#twister [data-csa-c-asin], #twister [data-dp-url], #twister a[href*='/dp/']")) {
+      const a1 = (el.getAttribute("data-csa-c-asin") || "").trim().toUpperCase();
+      const a2 = extractAsin(el.getAttribute("data-dp-url") || el.getAttribute("href") || "");
+      if (/^[A-Z0-9]{10}$/.test(a1)) siblings.add(a1);
+      if (a2) siblings.add(a2);
+    }
+
+    return {
+      item: (name && price > 0) ? {
+        id: asin, product_id: asin, asin, name, price, mrp, rating, review_count,
+        url: `https://www.amazon.in/dp/${asin}`, img, in_stock
+      } : null,
+      siblings: Array.from(siblings)
+    };
+  };
+
+  // STEP 1: Collect ASINs from current Storefront page + all category tabs
+  console.log("🚀 Step 1: Scanning Amazon Storefront categories...");
+  collectAsinsFromDoc(document);
+
+  const catUrls = new Set([location.href]);
+  for (const a of document.querySelectorAll("a[href*='/stores/page/']")) {
+    const href = new URL(a.getAttribute("href"), location.origin).href;
+    catUrls.add(href.split("#")[0]);
+  }
+  console.log(`📂 Found ${catUrls.size} Storefront category/page URLs`);
+
+  for (const catUrl of catUrls) {
+    if (catUrl === location.href.split("#")[0]) continue;
+    try {
+      const resp = await fetch(catUrl, { credentials: "include" });
+      if (resp.ok) {
+        const doc = new DOMParser().parseFromString(await resp.text(), "text/html");
+        const added = collectAsinsFromDoc(doc);
+        console.log(`📄 Category scanned: +${added} ASINs (Total queued: ${queuedAsins.size})`);
       }
-      if (!price) {
-        const whole = el.querySelector(".a-price-whole");
-        if (whole) {
-          const m = (whole.innerText || whole.textContent || "").match(/([0-9,]+)/);
-          if (m) price = parseFloat(m[1].replace(/,/g, ''));
+    } catch (_) {}
+    await sleep(200);
+  }
+
+  // STEP 2: Fetch each ASIN's PDP in background & expand all Flavour/Pack Size variants
+  console.log(`🔍 Step 2: Fetching ${queuedAsins.size} base ASINs & expanding all size/flavour variants...`);
+  const queue = Array.from(queuedAsins);
+
+  while (queue.length > 0) {
+    const asin = queue.shift();
+    if (visitedAsins.has(asin)) continue;
+    visitedAsins.add(asin);
+
+    try {
+      const resp = await fetch(`https://www.amazon.in/dp/${asin}?th=1&psc=1`, { credentials: "include" });
+      if (resp.ok) {
+        const { item, siblings } = parsePdpHtml(await resp.text(), asin);
+        if (item) items.set(item.asin, item);
+        for (const s of siblings) {
+          if (!visitedAsins.has(s) && !queuedAsins.has(s)) {
+            queuedAsins.add(s);
+            queue.push(s);
+          }
         }
       }
+    } catch (_) {}
 
-      // MRP
-      let mrp = price;
-      const mrpEl = el.querySelector(".a-text-price .a-offscreen");
-      if (mrpEl) {
-        const m = (mrpEl.innerText || mrpEl.textContent || "").match(/₹\s*([0-9,]+(?:\.\d+)?)/);
-        if (m) mrp = parseFloat(m[1].replace(/,/g, ''));
-      }
-
-      // Rating
-      let rating = null;
-      const starEl = el.querySelector("i.a-icon-star-small span, i.a-icon-star span, span[aria-label*='stars'], span[aria-label*='out of 5']");
-      if (starEl) {
-        const m = (starEl.innerText || starEl.textContent || starEl.getAttribute("aria-label") || "").match(/(\d\.\d)/);
-        if (m) rating = parseFloat(m[1]);
-      }
-
-      // Reviews Count
-      let reviews = 50;
-      const revEl = el.querySelector("span[aria-label*='ratings'], a[href*='#customerReviews'] span");
-      if (revEl) {
-        const m = (revEl.innerText || revEl.textContent || "").match(/([0-9,]+)/);
-        if (m) reviews = parseInt(m[1].replace(/,/g, ''), 10);
-      }
-
-      // Image
-      const img = el.querySelector("img.s-image, img");
-      const imgSrc = img ? (img.currentSrc || img.src || img.getAttribute("src") || "") : "";
-
-      // URL
-      const linkEl = el.querySelector("h2 a, a.a-link-normal.s-no-hover, a.a-link-normal[href*='/dp/']");
-      let href = linkEl ? linkEl.href : `https://www.amazon.in/dp/${asin}`;
-      if (!href.startsWith("http")) href = `https://www.amazon.in${href}`;
-
-      items.set(asin, {
-        id: asin,
-        product_id: asin,
-        asin: asin,
-        name: title,
-        price: price || 150.0,
-        mrp: mrp || (price || 150.0),
-        rating: rating || 4.2,
-        review_count: reviews,
-        url: href,
-        img: imgSrc,
-        text: `${title} | ₹${price || 150}`
-      });
-    });
-
-    return items.size - countBefore;
-  };
-
-  // 4. Smooth scrolling for current page
-  updateBanner("🚀 Initializing Amazon crawler...");
-  for (let pt of [0.4, 0.8, 1.0]) {
-    window.scrollTo({ top: document.body.scrollHeight * pt, behavior: 'smooth' });
-    await sleep(600);
-    extractFromRoot(document);
-  }
-  extractFromRoot(document);
-  updateBanner(`📄 Page 1 done (${items.size} captured)`, items.size);
-
-  // 5. Multi-page background fetch (Page 2, 3, 4...)
-  const isSearchPage = window.location.href.includes("/s?") || window.location.pathname.startsWith("/s");
-  if (isSearchPage) {
-    const currentUrlObj = new URL(window.location.href);
-    let startPage = parseInt(currentUrlObj.searchParams.get("page") || "1");
-
-    for (let p = startPage + 1; p <= startPage + 9; p++) {
-      currentUrlObj.searchParams.set("page", p.toString());
-      const nextUrl = currentUrlObj.toString();
-      updateBanner(`🌐 Scanning Amazon Page ${p}...`, items.size);
-      console.log(`%c🌐 Fetching Amazon Page ${p}: ${nextUrl}`, "color: #ff9900; font-weight: bold;");
-
-      try {
-        const resp = await fetch(nextUrl, { credentials: 'include' });
-        if (!resp.ok) break;
-
-        const html = await resp.text();
-        const fetchedDoc = new DOMParser().parseFromString(html, 'text/html');
-        const newCount = extractFromRoot(fetchedDoc);
-
-        if (newCount === 0) break;
-        updateBanner(`✅ Page ${p} done (+${newCount} new items)`, items.size);
-        await sleep(850);
-      } catch (err) {
-        break;
-      }
+    if (visitedAsins.size % 5 === 0 || queue.length === 0) {
+      console.log(`⏳ Progress: ${visitedAsins.size}/${queuedAsins.size} ASINs checked | Exact products captured: ${items.size}`);
     }
+    await sleep(DELAY_MS);
   }
 
-  const allItems = Array.from(items.values());
-  console.log(`%c🎉 AMAZON CRAWL COMPLETE! Total ${allItems.length} products captured!`, "color: #10b981; font-weight: bold; font-size: 16px;");
-  updateBanner(`🎉 Complete! All ${allItems.length} Products Captured!`, allItems.length);
-
-  if (allItems.length === 0) {
-    alert("⚠️ Koi products capture nahi hue! Kripya https://www.amazon.in/s?k=Spice+Nest par check karein.");
+  const data = Array.from(items.values());
+  if (!data.length) {
+    alert("⚠️ 0 products captured. Make sure you are logged in / on the Spice Nest Amazon Storefront.");
     return;
   }
 
-  // 6. Download JSON
-  const todayStr = new Date().toISOString().split('T')[0];
-  const blob = new Blob([JSON.stringify(allItems, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `amazon_all_${allItems.length}_products_${todayStr}.json`;
+  console.table(data.slice(0, 20).map(({ asin, name, price, mrp, rating, in_stock }) => ({
+    asin, name: name.slice(0, 50), price, mrp, rating, in_stock
+  })));
+
+  // STEP 3: Download JSON
+  const today = new Date().toISOString().slice(0, 10);
+  const fileName = `amazon_all_variants_${data.length}_products_${today}.json`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+  a.download = fileName;
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
+  a.remove();
 
-  // 7. Auto-Sync directly to Spice Nest Hub (localhost:5000)
-  let directSynced = false;
+  // STEP 4: Auto-sync to Spice Nest Hub (/amazon-seller)
   try {
-    updateBanner("🔄 Auto-syncing to Spice Nest Hub (localhost:5000)...");
-    const res = await fetch("http://localhost:5000/api/amazon/upload-json", {
+    const res = await fetch(HUB_API, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Accept": "application/json" },
-      body: JSON.stringify(allItems)
+      body: JSON.stringify(data)
     });
-    if (res.ok) directSynced = true;
-  } catch (err) {}
-
-  if (directSynced) {
-    alert(`🎉 SUCCESS!\n\n• Amazon se total ${allItems.length} products capture ho gaye!\n• JSON file download ho gayi: amazon_all_${allItems.length}_products_${todayStr}.json\n• Spice Nest Hub (localhost:5000) me direct sync ho gaya hai!`);
-  } else {
-    alert(`✅ SUCCESS!\n\n• Amazon se total ${allItems.length} products capture ho gaye!\n• JSON file download ho gayi: amazon_all_${allItems.length}_products_${todayStr}.json\n\nAap is file ko Spice Nest Hub par "📤 Upload Amazon JSON" button se upload kar sakte hain!`);
+    if (res.ok) {
+      alert(`🎉 Done! ${data.length} Amazon products & variants scraped, downloaded (${fileName}), & synced to localhost:5000/amazon-seller!`);
+    } else {
+      alert(`✅ ${data.length} products downloaded (${fileName}). Upload manually on localhost:5000/amazon-seller.`);
+    }
+  } catch (_) {
+    alert(`✅ ${data.length} products downloaded (${fileName}). Upload manually on localhost:5000/amazon-seller.`);
   }
 })();

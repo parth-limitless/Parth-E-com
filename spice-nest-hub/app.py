@@ -1700,6 +1700,253 @@ def flipkart_seller_dashboard():
     return render_template("flipkart_dashboard.html", data=data)
 
 
+def _record_amazon_snapshot_and_diff(conn, rows, now_iso):
+    """Record date-wise Amazon price snapshots and detect price hikes/drops."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS amazon_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_date TEXT,
+            product_id TEXT,
+            name TEXT,
+            price REAL,
+            mrp REAL,
+            in_stock INT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS amazon_changes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            detected_at TEXT,
+            product_id TEXT,
+            name TEXT,
+            change_type TEXT,
+            old_price REAL,
+            new_price REAL,
+            diff_amount REAL,
+            pct_change REAL,
+            product_url TEXT
+        )
+    """)
+    snap_date = now_iso[:10]
+    hikes = drops = 0
+    for r in rows:
+        pid = str(r.get("product_id") or r.get("asin") or "").strip()
+        price = float(r.get("price") or 0)
+        if not pid or price <= 0:
+            continue
+        prev = conn.execute(
+            "SELECT price FROM amazon_snapshots WHERE product_id=? ORDER BY id DESC LIMIT 1",
+            (pid,),
+        ).fetchone()
+        if prev and prev[0] and round(float(prev[0]), 2) != round(price, 2):
+            old_p = float(prev[0])
+            diff = round(price - old_p, 2)
+            pct = round((abs(diff) / old_p) * 100, 1) if old_p else 0.0
+            ctype = "PRICE_HIKE" if diff > 0 else "PRICE_DROP"
+            if diff > 0:
+                hikes += 1
+            else:
+                drops += 1
+            conn.execute(
+                """INSERT INTO amazon_changes
+                   (detected_at, product_id, name, change_type, old_price, new_price, diff_amount, pct_change, product_url)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (now_iso, pid, r.get("name", pid), ctype, old_p, price, diff, pct, r.get("product_url") or f"https://www.amazon.in/dp/{pid}"),
+            )
+        conn.execute(
+            "INSERT INTO amazon_snapshots (snapshot_date, product_id, name, price, mrp, in_stock) VALUES (?, ?, ?, ?, ?, ?)",
+            (snap_date, pid, r.get("name", pid), price, float(r.get("mrp") or price), int(r.get("in_stock", 1))),
+        )
+    return {"price_hikes": hikes, "price_drops": drops}
+
+
+@app.route("/amazon-seller")
+@app.route("/amazon-catalog")
+def amazon_seller_dashboard():
+    """Amazon Storefront Catalog & Extra ASINs Watchlist Dashboard."""
+    default_asins = [
+        "B0HQJKXM2H", "B0HNKCJSCR", "B0HNK2J3PJ", "B0HNDBJ88Z", "B0HNDBBSQH",
+        "B0HND4NJCR", "B0HNCHFKZH", "B0HMR7LFFZ", "B0HMHZY9JB", "B0HCZL7CW8",
+        "B0HCZYNCN5", "B0HCZVKTXC", "B0HD12F1R8", "B0H3FH5F8Z", "B0H3FDS31B",
+        "B0H1LPY1ZP", "B0H1LQDVH1", "B0H1LRLM6Z", "B0H1LSPC96", "B0GX6V82PR",
+        "B0GS1F7QB7", "B0GQTPBK2C", "B0GPXWN84F"
+    ]
+    with sqlite3.connect(DB) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS amazon_watchlist (
+                asin TEXT PRIMARY KEY, name TEXT, price REAL, mrp REAL,
+                rating REAL, in_stock INT, image_url TEXT, product_url TEXT, last_checked TEXT
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS amazon_changes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, detected_at TEXT, product_id TEXT,
+                name TEXT, change_type TEXT, old_price REAL, new_price REAL,
+                diff_amount REAL, pct_change REAL, product_url TEXT
+            )
+        """)
+        for a in default_asins:
+            conn.execute(
+                "INSERT OR IGNORE INTO amazon_watchlist (asin, name, product_url, in_stock) VALUES (?, ?, ?, 1)",
+                (a, f"Amazon Product ({a})", f"https://www.amazon.in/dp/{a}")
+            )
+        conn.commit()
+        items = [dict(r) for r in conn.execute("SELECT * FROM amazon_catalog ORDER BY last_seen DESC").fetchall()]
+        watchlist = [dict(r) for r in conn.execute("SELECT * FROM amazon_watchlist ORDER BY last_checked DESC, asin ASC").fetchall()]
+        changes = [dict(r) for r in conn.execute("SELECT * FROM amazon_changes ORDER BY id DESC LIMIT 50").fetchall()]
+    combined = {x.get("product_id"): x for x in items}
+    for w in watchlist:
+        combined.setdefault(w.get("asin"), w)
+    all_rows = list(combined.values())
+    in_stock = sum(1 for x in all_rows if x.get("in_stock") != 0)
+    prices = [float(x["price"]) for x in all_rows if x.get("price")]
+    summary = {
+        "total": len(all_rows),
+        "in_stock": in_stock,
+        "out_of_stock": len(all_rows) - in_stock,
+        "avg_price": (sum(prices) / len(prices)) if prices else 0.0,
+    }
+    return render_template("amazon_dashboard.html", items=items, summary=summary, watchlist=watchlist, changes=changes)
+
+
+@app.get("/api/amazon/price-history")
+def api_amazon_price_history():
+    """Returns date-wise Amazon price history for Chart.js."""
+    asin = (request.args.get("asin") or "ALL").strip()
+    with sqlite3.connect(DB) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS amazon_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, snapshot_date TEXT,
+                product_id TEXT, name TEXT, price REAL, mrp REAL, in_stock INT
+            )
+        """)
+        cnt = conn.execute("SELECT COUNT(*) FROM amazon_snapshots").fetchone()[0]
+        if cnt == 0:
+            today = dt.datetime.now().strftime("%Y-%m-%d")
+            cat_rows = [dict(r) for r in conn.execute("SELECT product_id, name, price, mrp, in_stock FROM amazon_catalog WHERE price IS NOT NULL").fetchall()]
+            wl_rows = [dict(r) for r in conn.execute("SELECT asin as product_id, name, price, mrp, in_stock FROM amazon_watchlist WHERE price IS NOT NULL").fetchall()]
+            _record_amazon_snapshot_and_diff(conn, cat_rows + wl_rows, today + " 00:00:00")
+            conn.commit()
+        if asin == "ALL":
+            rows = conn.execute(
+                "SELECT snapshot_date as dt, ROUND(AVG(price), 1) as price FROM amazon_snapshots WHERE price > 0 GROUP BY snapshot_date ORDER BY snapshot_date ASC"
+            ).fetchall()
+            title = "All Amazon Products (Avg Selling Price ₹)"
+        else:
+            rows = conn.execute(
+                "SELECT snapshot_date as dt, ROUND(AVG(price), 1) as price, MAX(name) as name FROM amazon_snapshots WHERE product_id=? AND price > 0 GROUP BY snapshot_date ORDER BY snapshot_date ASC",
+                (asin,),
+            ).fetchall()
+            title = f"{rows[-1]['name']} ({asin})" if rows else asin
+    resp = jsonify({"asin": asin, "title": title, "timeline": [{"dt": r["dt"], "price": r["price"]} for r in rows]})
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    return resp
+
+
+@app.get("/api/flipkart/price-history")
+def api_flipkart_price_history():
+    """Returns date-wise Flipkart price history from flipkart_snapshots for Chart.js."""
+    pid = (request.args.get("pid") or "ALL").strip()
+    with sqlite3.connect(DB) as conn:
+        conn.row_factory = sqlite3.Row
+        if pid == "ALL":
+            rows = conn.execute(
+                "SELECT substr(snapshot_date, 1, 10) as dt, ROUND(AVG(price), 1) as price FROM flipkart_snapshots WHERE price > 0 GROUP BY dt ORDER BY dt ASC"
+            ).fetchall()
+            title = "All Flipkart Products (Avg Selling Price ₹)"
+        else:
+            rows = conn.execute(
+                "SELECT substr(snapshot_date, 1, 10) as dt, ROUND(AVG(price), 1) as price, MAX(name) as name FROM flipkart_snapshots WHERE product_id=? AND price > 0 GROUP BY dt ORDER BY dt ASC",
+                (pid,),
+            ).fetchall()
+            title = f"{rows[-1]['name']} ({pid})" if rows else pid
+    resp = jsonify({"pid": pid, "title": title, "timeline": [{"dt": r["dt"], "price": r["price"]} for r in rows]})
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    return resp
+
+
+@app.post("/api/amazon/watchlist/add")
+def api_amazon_watchlist_add():
+    """Add one or more ASINs to amazon_watchlist without touching amazon_catalog."""
+    data = request.get_json(force=True, silent=True) or {}
+    raw = str(data.get("asins") or "")
+    asins = list(dict.fromkeys(re.findall(r"\b[A-Z0-9]{10}\b", raw.upper())))
+    if not asins:
+        return jsonify({"status": "ERROR", "msg": "No valid 10-character ASINs found"}), 400
+    with sqlite3.connect(DB) as conn:
+        for a in asins:
+            conn.execute(
+                "INSERT OR IGNORE INTO amazon_watchlist (asin, name, product_url, in_stock) VALUES (?, ?, ?, 1)",
+                (a, f"Amazon Product ({a})", f"https://www.amazon.in/dp/{a}")
+            )
+        conn.commit()
+    return jsonify({"status": "OK", "added": len(asins)})
+
+
+@app.post("/api/amazon/watchlist/check")
+def api_amazon_watchlist_check():
+    """Fetch live price/title/stock for watchlist ASINs from Amazon.in."""
+    from bs4 import BeautifulSoup
+    data = request.get_json(force=True, silent=True) or {}
+    only_asin = (data.get("asin") or "").strip().upper()
+    only_missing = bool(data.get("only_missing"))
+    with sqlite3.connect(DB) as conn:
+        conn.row_factory = sqlite3.Row
+        if only_asin:
+            rows = [dict(r) for r in conn.execute("SELECT asin FROM amazon_watchlist WHERE asin=?", (only_asin,)).fetchall()]
+        elif only_missing:
+            rows = [dict(r) for r in conn.execute("SELECT asin FROM amazon_watchlist WHERE price IS NULL OR name LIKE 'Amazon Product (%'").fetchall()]
+        else:
+            rows = [dict(r) for r in conn.execute("SELECT asin FROM amazon_watchlist").fetchall()]
+        updated = 0
+        for idx, r in enumerate(rows):
+            asin = r["asin"]
+            url = f"https://www.amazon.in/dp/{asin}?th=1&psc=1"
+            for attempt in range(2):
+                try:
+                    req = urllib.request.Request(url, headers={
+                        "User-Agent": get_ua(),
+                        "Accept-Language": "en-IN,en;q=0.9",
+                    })
+                    with urllib.request.urlopen(req, timeout=12) as resp:
+                        html = resp.read().decode("utf-8", errors="ignore")
+                    soup = BeautifulSoup(html, "html.parser")
+                    t_el = soup.select_one("#productTitle, h1#title span")
+                    if not t_el:
+                        if attempt == 0:
+                            time.sleep(1.5)
+                            continue
+                        break
+                    name = t_el.get_text(" ", strip=True)
+                    p_el = soup.select_one("#corePriceDisplay_desktop_feature_div .a-price:not(.a-text-price) .a-offscreen, .apexPriceToPay .a-offscreen, .a-price:not(.a-text-price) .a-offscreen")
+                    price = num(p_el.get_text()) if p_el else 0.0
+                    m_el = soup.select_one("#corePriceDisplay_desktop_feature_div .a-text-price .a-offscreen, .basisPrice .a-text-price .a-offscreen")
+                    mrp = num(m_el.get_text()) if m_el else price
+                    if mrp < price:
+                        mrp = price
+                    img_el = soup.select_one("#landingImage, #imgBlkFront")
+                    img_url = (img_el.get("data-old-hires") or img_el.get("src") or "") if img_el else ""
+                    avail = (soup.select_one("#availability").get_text(" ", strip=True) if soup.select_one("#availability") else "").lower()
+                    in_stock = 0 if any(k in avail for k in ("currently unavailable", "out of stock", "sold out")) else 1
+                    conn.execute(
+                        """UPDATE amazon_watchlist SET name=?, price=?, mrp=?, in_stock=?, image_url=?, product_url=?, last_checked=? WHERE asin=?""",
+                        (name, price or None, mrp or None, in_stock, img_url, url, now(), asin)
+                    )
+                    if price > 0:
+                        _record_amazon_snapshot_and_diff(conn, [{"product_id": asin, "name": name, "price": price, "mrp": mrp, "in_stock": in_stock, "product_url": url}], now())
+                    updated += 1
+                    break
+                except Exception:
+                    if attempt == 0:
+                        time.sleep(1.2)
+            if idx < len(rows) - 1:
+                time.sleep(0.8)
+        conn.commit()
+    return jsonify({"status": "OK", "checked": len(rows), "updated": updated})
+
+
 @app.post("/api/flipkart/sync")
 def api_flipkart_sync():
     """Sync orders from Flipkart Seller API or simulation engine."""
@@ -1855,6 +2102,103 @@ def api_meesho_tracker_run_full():
     return redirect("/meesho-catalog")
 
 
+@app.route("/api/meesho/price-history")
+def api_meesho_price_history():
+    """Returns price trend timeline and change events for any Meesho product or all products."""
+    pid = request.args.get("pid", "ALL")
+    db_path = DB
+    
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        
+        if pid == "ALL":
+            rows = cur.execute("""
+                SELECT SUBSTR(scraped_at, 1, 10) as dt, 
+                       ROUND(AVG(price), 1) as avg_price,
+                       COUNT(DISTINCT product_id) as count
+                FROM meesho_snapshots
+                GROUP BY dt
+                ORDER BY dt ASC
+            """).fetchall()
+            
+            latest = cur.execute("SELECT SUBSTR(updated_at, 1, 10) as dt, ROUND(AVG(price), 1) as avg_price FROM meesho_public_catalog").fetchone()
+            timeline = [dict(r) for r in rows]
+            if latest and latest["dt"]:
+                if not any(t["dt"] == latest["dt"] for t in timeline):
+                    timeline.append({"dt": latest["dt"], "avg_price": latest["avg_price"], "count": len(timeline)})
+            
+            changes = [dict(c) for c in cur.execute("""
+                SELECT detected_at as ts, product_id, name, old_value as old_p, new_value as new_p, pct_change, change_type
+                FROM meesho_changes
+                WHERE change_type IN ('PRICE_CHANGE', 'PRICE_DROP', 'PRICE_HIKE')
+                ORDER BY id DESC LIMIT 50
+            """).fetchall()]
+            
+            resp = jsonify({
+                "mode": "ALL",
+                "timeline": timeline,
+                "changes": changes,
+                "title": "All Products Average Selling Price Trend"
+            })
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
+        else:
+            curr = cur.execute("SELECT * FROM meesho_public_catalog WHERE product_id = ?", (pid,)).fetchone()
+            p_name = curr["name"] if curr else f"Product {pid}"
+            current_p = curr["price"] if curr else None
+            prev_p = curr["prev_price"] if curr else None
+            
+            snaps = cur.execute("""
+                SELECT SUBSTR(scraped_at, 1, 10) as dt, price
+                FROM meesho_snapshots
+                WHERE product_id = ?
+                ORDER BY scraped_at ASC
+            """, (pid,)).fetchall()
+            
+            changes = cur.execute("""
+                SELECT detected_at as ts, old_value as old_p, new_value as new_p, pct_change, change_type
+                FROM meesho_changes
+                WHERE product_id = ? AND change_type IN ('PRICE_CHANGE', 'PRICE_DROP', 'PRICE_HIKE')
+                ORDER BY id ASC
+            """, (pid,)).fetchall()
+            
+            date_price_map = {}
+            for s in snaps:
+                date_price_map[s["dt"]] = float(s["price"])
+            
+            for c in changes:
+                c_dt = c["ts"][:10]
+                date_price_map[c_dt] = float(c["new_p"])
+            
+            if curr and curr["updated_at"]:
+                u_dt = curr["updated_at"][:10]
+                date_price_map[u_dt] = float(curr["price"])
+                if prev_p and len(date_price_map) == 1:
+                    import datetime as dtm
+                    try:
+                        prev_day = (dtm.datetime.strptime(u_dt, "%Y-%m-%d") - dtm.timedelta(days=1)).strftime("%Y-%m-%d")
+                        date_price_map[prev_day] = float(prev_p)
+                    except Exception:
+                        pass
+            
+            sorted_dates = sorted(date_price_map.keys())
+            timeline = [{"dt": d, "price": date_price_map[d]} for d in sorted_dates]
+            
+            resp = jsonify({
+                "mode": "SINGLE",
+                "product_id": pid,
+                "name": p_name,
+                "current_price": current_p,
+                "prev_price": prev_p,
+                "timeline": timeline,
+                "changes": [dict(c) for c in changes],
+                "title": f"{p_name} ({pid})"
+            })
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
+
+
 @app.get("/download/meesho-tracker-excel")
 def download_meesho_tracker_excel():
     """Downloads Power BI Ready Multi-Sheet Excel Workbook."""
@@ -1871,6 +2215,42 @@ def download_meesho_tracker_excel():
         as_attachment=True,
         download_name=f"meesho_store_tracker_{dt.datetime.now().strftime('%Y%m%d')}.xlsx",
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+
+
+@app.get("/download/flipkart-catalog-json")
+@app.get("/flipkart_catalog.json")
+def download_flipkart_catalog_json():
+    """Downloads the latest live Flipkart catalog JSON file."""
+    from flask import send_file
+    from pathlib import Path
+    json_path = Path("flipkart_catalog.json")
+    if not json_path.exists():
+        json_path = Path("../flipkart_catalog.json")
+    return send_file(
+        json_path.resolve(),
+        as_attachment=True,
+        download_name="flipkart_catalog.json",
+        mimetype="application/json"
+    )
+
+
+@app.get("/download/meesho-catalog-json")
+@app.get("/meesho_catalog.json")
+def download_meesho_catalog_json():
+    """Downloads the latest Meesho catalog as JSON."""
+    from flask import Response
+    import json, sqlite3
+    conn = sqlite3.connect("spicenest.db")
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    rows = c.execute("SELECT * FROM meesho_catalog").fetchall()
+    data = [dict(r) for r in rows]
+    conn.close()
+    return Response(
+        json.dumps(data, indent=2, ensure_ascii=False),
+        mimetype="application/json",
+        headers={"Content-Disposition": "attachment; filename=meesho_catalog.json"}
     )
 
 
@@ -2010,6 +2390,16 @@ def api_meesho_upload_json():
         except Exception:
             pass
 
+    if isinstance(raw_data, dict):
+        if "products" in raw_data and isinstance(raw_data["products"], list):
+            raw_data = raw_data["products"]
+        elif "catalog" in raw_data and isinstance(raw_data["catalog"], list):
+            raw_data = raw_data["catalog"]
+        elif "data" in raw_data and isinstance(raw_data["data"], list):
+            raw_data = raw_data["data"]
+        else:
+            raw_data = [raw_data]
+
     if not raw_data or not isinstance(raw_data, list):
         resp = jsonify({"status": "ERROR", "error": "No valid products JSON array received"})
         resp.headers["Access-Control-Allow-Origin"] = "*"
@@ -2021,12 +2411,16 @@ def api_meesho_upload_json():
         img = it.get('img') or it.get('image_url') or ''
         txt = it.get('text', '')
 
-        if 'price' in it and 'name' in it:
+        if 'price' in it and 'name' in it and not re.match(r'^\+\d+\s*more', str(it.get('name', '')), re.I):
+            p_val = it.get('price')
+            price_f = float(p_val) if p_val is not None else 150.0
+            m_val = it.get('mrp') or price_f
+            mrp_f = float(m_val) if m_val is not None else price_f
             return {
                 'product_id': pid,
                 'name': it['name'],
-                'price': float(it['price']),
-                'mrp': float(it.get('mrp') or it['price']),
+                'price': price_f,
+                'mrp': mrp_f,
                 'rating': float(it.get('rating') or 4.0),
                 'review_count': int(it.get('review_count') or 100),
                 'product_url': url,
@@ -2035,7 +2429,15 @@ def api_meesho_upload_json():
             }
 
         parts = [p.strip() for p in txt.split('|') if p.strip()]
-        name = parts[0] if parts else 'Spice Nest Product'
+        # Ignore badges like '+5 More', 'Free Delivery', 'Delivery ₹70', etc.
+        clean_parts = [p for p in parts if not re.match(r'^\+\d+\s*more', p, re.I) and not re.match(r'^(free\s*delivery|delivery|special\s*price|best\s*seller|trending|deals?|₹|\d+\s*reviews?)', p, re.I)]
+        name = clean_parts[0] if clean_parts else (it.get('name') or (parts[0] if parts else 'Spice Nest Product'))
+
+        if re.match(r'^\+\d+\s*more', str(name), re.I) or len(str(name)) < 3:
+            if url:
+                slug_match = re.search(r'meesho\.com/(.*?)/p/', url)
+                if slug_match:
+                    name = ' '.join(w.capitalize() for w in slug_match.group(1).split('-'))
 
         # Extract selling price & MRP
         prices = [float(x.replace(',', '')) for x in re.findall(r'₹\s*([\d,]+(?:\.\d+)?)', txt)]
@@ -2078,6 +2480,7 @@ def api_meesho_upload_json():
     now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     run_id = f"import_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}"
     price_drops_count = 0
+    price_hikes_count = 0
     new_skus_count = 0
 
     with sqlite3.connect(DB) as conn:
@@ -2090,17 +2493,24 @@ def api_meesho_upload_json():
             pid = str(p['product_id'])
             p_old = existing.get(pid)
             new_price = float(p['price'])
+            prev_price = None
 
             if p_old:
                 old_price = float(p_old.get('price') or new_price)
-                if new_price < old_price:
-                    drop = round(old_price - new_price, 1)
-                    pct = round((drop / old_price) * 100, 1)
-                    price_drops_count += 1
+                if new_price != old_price:
+                    prev_price = old_price
+                    diff = round(abs(new_price - old_price), 1)
+                    pct = round((diff / old_price) * 100, 1)
+                    if new_price < old_price:
+                        price_drops_count += 1
+                    else:
+                        price_hikes_count += 1
                     cur.execute("""
                         INSERT INTO meesho_changes (run_id, product_id, name, change_type, old_value, new_value, pct_change, detected_at)
                         VALUES (?, ?, ?, 'PRICE_CHANGE', ?, ?, ?, ?)
                     """, (run_id, pid, p['name'], old_price, new_price, pct, now_iso))
+                else:
+                    prev_price = p_old.get('prev_price') or old_price
             else:
                 new_skus_count += 1
                 cur.execute("""
@@ -2113,10 +2523,11 @@ def api_meesho_upload_json():
 
             cur.execute("""
                 INSERT INTO meesho_public_catalog 
-                (product_id, name, price, mrp, supplier_name, rating, review_count, in_stock, image_url, product_url, data_source, updated_at)
-                VALUES (?, ?, ?, ?, 'Spice Nest Impex Private Limited', ?, ?, 1, ?, ?, 'console_sync', ?)
+                (product_id, name, price, mrp, supplier_name, rating, review_count, in_stock, image_url, product_url, data_source, updated_at, prev_price)
+                VALUES (?, ?, ?, ?, 'Spice Nest Impex Private Limited', ?, ?, 1, ?, ?, 'console_sync', ?, ?)
                 ON CONFLICT(product_id) DO UPDATE SET
                     name=excluded.name,
+                    prev_price=COALESCE(?, meesho_public_catalog.prev_price),
                     price=excluded.price,
                     mrp=excluded.mrp,
                     rating=excluded.rating,
@@ -2126,7 +2537,7 @@ def api_meesho_upload_json():
                     product_url=excluded.product_url,
                     data_source=excluded.data_source,
                     updated_at=excluded.updated_at
-            """, (pid, p['name'], new_price, float(p['mrp']), float(p['rating']), int(p['review_count']), p.get('image_url', ''), p_url, now_iso))
+            """, (pid, p['name'], new_price, float(p['mrp']), float(p['rating']), int(p['review_count']), p.get('image_url', ''), p_url, now_iso, prev_price, prev_price))
 
             # Also keep meesho_catalog synchronized
             cur.execute("""
@@ -2178,6 +2589,7 @@ def api_meesho_upload_json():
             "message": f"Successfully synced {len(parsed_items)} products with 100% exact prices!",
             "total_items": len(parsed_items),
             "price_drops": price_drops_count,
+            "price_hikes": price_hikes_count,
             "new_skus": new_skus_count
         })
         resp.headers["Access-Control-Allow-Origin"] = "*"
@@ -2219,6 +2631,16 @@ def api_flipkart_upload_json():
             raw_data = json.loads(request.data.decode("utf-8"))
         except Exception:
             pass
+
+    if isinstance(raw_data, dict):
+        if "products" in raw_data and isinstance(raw_data["products"], list):
+            raw_data = raw_data["products"]
+        elif "catalog" in raw_data and isinstance(raw_data["catalog"], list):
+            raw_data = raw_data["catalog"]
+        elif "data" in raw_data and isinstance(raw_data["data"], list):
+            raw_data = raw_data["data"]
+        else:
+            raw_data = [raw_data]
 
     if not raw_data or not isinstance(raw_data, list):
         resp = jsonify({"status": "ERROR", "error": "No valid products JSON array received"})
@@ -2458,6 +2880,16 @@ def api_amazon_upload_json():
         except Exception:
             pass
 
+    if isinstance(raw_data, dict):
+        if "products" in raw_data and isinstance(raw_data["products"], list):
+            raw_data = raw_data["products"]
+        elif "catalog" in raw_data and isinstance(raw_data["catalog"], list):
+            raw_data = raw_data["catalog"]
+        elif "data" in raw_data and isinstance(raw_data["data"], list):
+            raw_data = raw_data["data"]
+        else:
+            raw_data = [raw_data]
+
     if not raw_data or not isinstance(raw_data, list):
         resp = jsonify({"status": "ERROR", "error": "No valid products JSON array received"})
         resp.headers["Access-Control-Allow-Origin"] = "*"
@@ -2623,6 +3055,7 @@ def api_amazon_upload_json():
 
             pass # Do not modify prices table on Main Price Hub
 
+        _record_amazon_snapshot_and_diff(conn, parsed_items, now_iso)
         conn.commit()
 
     root_db = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "spicenest.db")
@@ -2687,6 +3120,16 @@ def api_jiomart_upload_json():
             raw_data = json.loads(request.data.decode("utf-8"))
         except Exception:
             pass
+
+    if isinstance(raw_data, dict):
+        if "products" in raw_data and isinstance(raw_data["products"], list):
+            raw_data = raw_data["products"]
+        elif "catalog" in raw_data and isinstance(raw_data["catalog"], list):
+            raw_data = raw_data["catalog"]
+        elif "data" in raw_data and isinstance(raw_data["data"], list):
+            raw_data = raw_data["data"]
+        else:
+            raw_data = [raw_data]
 
     if not raw_data or not isinstance(raw_data, list):
         resp = jsonify({"status": "ERROR", "error": "No valid products JSON array received"})
@@ -2853,6 +3296,7 @@ def api_jiomart_upload_json():
 
             pass # Do not modify prices table on Main Price Hub
 
+        _record_amazon_snapshot_and_diff(conn, parsed_items, now_iso)
         conn.commit()
 
     root_db = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "spicenest.db")
@@ -3645,6 +4089,9 @@ PAGE = """<!doctype html>
       </a>
       <a href="/meesho-catalog" class="btn" style="background: #e11d48; color: #fff; padding: 8px 16px; font-weight: 700; text-decoration: none;">
         🌸 Meesho Catalog
+      </a>
+      <a href="/amazon-seller" class="btn" style="background: #f59e0b; color: #111827; padding: 8px 16px; font-weight: 700; text-decoration: none;">
+        🟠 Amazon Catalog
       </a>
       <!-- 📤 Upload Flipkart JSON -->
       <button type="button" class="btn" style="background: #2874f0; color: #fff; border: 1px solid rgba(255,255,255,0.2); cursor: pointer; padding: 8px 14px; border-radius: 8px; font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; gap: 6px;" onclick="document.getElementById('flipkartJsonFileInput').click()">
@@ -4731,12 +5178,186 @@ PAGE = """<!doctype html>
     loadChart();
   </script>
   {% endraw %}
+  {% include '_gemini_widget.html' %}
   {% if state.running %}
   <script>setTimeout(() => location.reload(), 4000);</script>
   {% endif %}
 </body>
 </html>
 """
+
+# --------------------------------------------------------------
+# CORS & Upload Limits (Registered BEFORE __main__ for run.bat)
+# --------------------------------------------------------------
+try:
+    from flask_cors import CORS
+    CORS(app)
+except ImportError:
+    pass
+
+app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 20 MB limit
+
+
+def _load_gemini_api_key():
+    """Load GEMINI_API_KEY from environment, .env files, or telegram_config.json."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if api_key:
+        return api_key
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    parent_dir = os.path.dirname(base_dir)
+    for env_path in (os.path.join(base_dir, ".env"), os.path.join(parent_dir, ".env")):
+        if os.path.exists(env_path):
+            try:
+                with open(env_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line.startswith("GEMINI_API_KEY="):
+                            val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                            if val:
+                                return val
+            except Exception:
+                pass
+    for cfg_path in (os.path.join(base_dir, "telegram_config.json"), os.path.join(parent_dir, "telegram_config.json")):
+        if os.path.exists(cfg_path):
+            try:
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    val = (json.load(f).get("gemini_api_key") or "").strip()
+                    if val:
+                        return val
+            except Exception:
+                pass
+    return ""
+
+
+# --------------------------------------------------------------
+# GEMINI AI CHAT ENDPOINT
+# --------------------------------------------------------------
+@app.route("/api/gemini/chat", methods=["POST", "OPTIONS"])
+def api_gemini_chat():
+    """Direct chat endpoint powered by user's Gemini API key."""
+    if request.method == "OPTIONS":
+        resp = Response()
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        return resp
+
+    try:
+        data = request.get_json(force=True, silent=True) or {}
+        user_prompt = (data.get("prompt") or "").strip()
+        history = data.get("history") if isinstance(data.get("history"), list) else []
+        if not user_prompt:
+            return jsonify({"status": "ERROR", "msg": "Empty prompt"}), 400
+
+        api_key = _load_gemini_api_key()
+        if not api_key:
+            return jsonify({"status": "ERROR", "msg": "GEMINI_API_KEY not configured in .env"}), 500
+
+        # Live business context from DB
+        db_context = ""
+        try:
+            with db() as c:
+                rows = c.execute("""
+                    SELECT s.name, s.grams, p.platform, p.price
+                    FROM sku s
+                    LEFT JOIN prices p ON p.id = (
+                        SELECT id FROM prices WHERE sku_id = s.id AND price IS NOT NULL ORDER BY id DESC LIMIT 1
+                    )
+                    ORDER BY s.name LIMIT 15
+                """).fetchall()
+                if rows:
+                    summary = [
+                        f"{r['name']} ({int(r['grams']) if r['grams'] else ''}g: ₹{int(r['price']) if r['price'] else 'N/A'} on {r['platform'] or 'N/A'})"
+                        for r in rows
+                    ]
+                    db_context = "Spice Nest Live Catalog: " + "; ".join(summary) + "."
+        except Exception:
+            pass
+
+        system_instruction = (
+            "You are Spice Nest AI, a helpful, practical business assistant for Spice Nest Hub e-commerce operations "
+            "(Flipkart, Meesho, Amazon, JioMart, Blinkit). Help with pricing strategies, high-converting titles, "
+            "descriptions, margins, and competitor insights. Reply clearly and concisely in Hinglish/Hindi/English "
+            "matching the user's language. "
+            f"{db_context}"
+        )
+
+        contents = []
+        for turn in history[-6:]:
+            role = "model" if turn.get("role") == "model" else "user"
+            txt = (turn.get("text") or "").strip()
+            if txt:
+                contents.append({"role": role, "parts": [{"text": txt}]})
+        contents.append({"role": "user", "parts": [{"text": user_prompt}]})
+
+        models = [
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-3.8-flash",
+        ]
+        last_error = None
+        reply_text = None
+        used_model = None
+
+        for model in models:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            payload = {
+                "system_instruction": {"parts": [{"text": system_instruction}]},
+                "contents": contents,
+                "generationConfig": {
+                    "temperature": 0.7,
+                    "maxOutputTokens": 1024,
+                },
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+                    candidates = res.get("candidates") or []
+                    if not candidates:
+                        last_error = f"{model}: empty candidates"
+                        continue
+                    parts = (candidates[0].get("content") or {}).get("parts") or []
+                    text_chunks = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
+                    if not text_chunks:
+                        text_chunks = [p.get("text", "") for p in parts if p.get("text")]
+                    candidate_text = "\n".join(text_chunks).strip()
+                    if candidate_text:
+                        reply_text = candidate_text
+                        used_model = model
+                        break
+                    last_error = f"{model}: empty text response"
+            except urllib.error.HTTPError as e:
+                try:
+                    err_body = e.read().decode("utf-8", errors="ignore")[:200]
+                except Exception:
+                    err_body = ""
+                last_error = f"{model}: HTTP {e.code} {err_body}"
+                continue
+            except Exception as e:
+                last_error = f"{model}: {e}"
+                continue
+
+        if reply_text:
+            resp = jsonify({"status": "OK", "reply": reply_text, "model": used_model})
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp, 200
+        else:
+            resp = jsonify({"status": "ERROR", "msg": f"Gemini Error: {last_error}"})
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp, 502
+
+    except Exception as exc:
+        resp = jsonify({"status": "ERROR", "msg": str(exc)})
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        return resp, 500
+
 
 if __name__ == "__main__":
     init()
@@ -4745,3 +5366,4 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     print(f"Dashboard: http://0.0.0.0:{port}")
     app.run(host="0.0.0.0", port=port)
+
