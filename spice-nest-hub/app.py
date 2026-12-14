@@ -5356,39 +5356,91 @@ def monitor_dashboard():
         """
     )
 
-    def _count(table: str) -> int:
+    def _stats(table: str, ts_col: str = "updated_at"):
         try:
-            return cur.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            cnt = cur.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            last_ts = cur.execute(f"SELECT MAX({ts_col}) FROM {table}").fetchone()[0]
+            return cnt, (last_ts or "Never")
         except Exception:
-            return 0
+            return 0, "Never"
 
-    counts = {
-        "flipkart": _count("flipkart_catalog"),
-        "meesho": _count("meesho_public_catalog"),
-        "amazon": _count("amazon_catalog") + _count("amazon_watchlist"),
+    fk_cnt, fk_ts = _stats("flipkart_catalog", "updated_at")
+    ms_cnt, ms_ts = _stats("meesho_public_catalog", "updated_at")
+    az_cnt, az_ts = _stats("amazon_catalog", "updated_at")
+    az_w_cnt, _ = _stats("amazon_watchlist", "updated_at")
+
+    stats_map = {
+        "flipkart": {"label": "Flipkart", "count": fk_cnt, "catalog_ts": fk_ts},
+        "meesho": {"label": "Meesho", "count": ms_cnt, "catalog_ts": ms_ts},
+        "amazon": {"label": "Amazon", "count": az_cnt + az_w_cnt, "catalog_ts": az_ts},
     }
-    labels = {"flipkart": "Flipkart", "meesho": "Meesho", "amazon": "Amazon"}
+
     cards = []
     for plat in ("flipkart", "meesho", "amazon"):
         row = cur.execute(
             "SELECT run_at, status, detail FROM automation_runs WHERE platform=? ORDER BY id DESC LIMIT 1",
             (plat,),
         ).fetchone()
+        cnt = stats_map[plat]["count"]
         cards.append(
             {
-                "label": labels[plat],
-                "count": counts[plat],
+                "label": stats_map[plat]["label"],
+                "count": cnt,
+                "catalog_ts": stats_map[plat]["catalog_ts"],
+                "scrape_ok": cnt > 0,
                 "status": row["status"] if row else "IDLE",
                 "last_run": row["run_at"] if row else "Never",
                 "detail": row["detail"] if row else "Waiting for 8:00 AM bot run",
             }
         )
 
+    def _day_status(offset_days: int):
+        modifier = f"{offset_days} day" if offset_days != 0 else "0 days"
+        rows = cur.execute(
+            "SELECT run_at, status, detail FROM automation_runs WHERE date(run_at) = date('now', ?, 'localtime') ORDER BY id DESC",
+            (modifier,),
+        ).fetchall()
+        if not rows:
+            return {"status": "MISSED", "time": "No run recorded", "detail": "Bot did not run"}
+        errs = [r for r in rows if r["status"] != "OK"]
+        if errs:
+            return {"status": "ERROR", "time": errs[0]["run_at"], "detail": errs[0]["detail"]}
+        return {"status": "RAN", "time": rows[0]["run_at"], "detail": f"{len(rows)} platform sync(s) OK"}
+
+    yesterday_run = _day_status(-1)
+    today_run = _day_status(0)
+
+    # Live Gemini API health check
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    gemini_health = {"status": "ERROR", "detail": "GEMINI_API_KEY not set"}
+    if gemini_key:
+        try:
+            import urllib.request
+            import json as _json
+            req = urllib.request.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/models?key={gemini_key}",
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if resp.status == 200:
+                    gemini_health = {"status": "WORKING", "detail": "Connected & responding (HTTP 200)"}
+                else:
+                    gemini_health = {"status": "ERROR", "detail": f"HTTP {resp.status}"}
+        except Exception as exc:
+            gemini_health = {"status": "ERROR", "detail": str(exc)}
+
     logs = cur.execute(
         "SELECT run_at, platform, status, detail FROM automation_runs ORDER BY id DESC LIMIT 30"
     ).fetchall()
     conn.close()
-    return render_template("monitor_dashboard.html", cards=cards, logs=logs)
+    return render_template(
+        "monitor_dashboard.html",
+        cards=cards,
+        logs=logs,
+        gemini=gemini_health,
+        yesterday_run=yesterday_run,
+        today_run=today_run,
+    )
 
 
 if __name__ == "__main__":

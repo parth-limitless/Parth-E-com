@@ -51,20 +51,66 @@
       </div>
     </div>
 
+    <div class="grid" style="margin-bottom: 18px;">
+      <div class="card">
+        <div class="card-top">
+          <div class="platform">🤖 Gemini API</div>
+          {% if gemini.status == 'WORKING' %}
+            <span class="badge badge-ok">CONNECTED / WORKING</span>
+          {% else %}
+            <span class="badge badge-err">ERROR</span>
+          {% endif %}
+        </div>
+        <div class="meta">{{ gemini.detail }}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-top">
+          <div class="platform">📅 Yesterday (Kal)</div>
+          {% if yesterday_run.status == 'RAN' %}
+            <span class="badge badge-ok">RAN</span>
+          {% elif yesterday_run.status == 'ERROR' %}
+            <span class="badge badge-err">ERROR</span>
+          {% else %}
+            <span class="badge badge-err">MISSED</span>
+          {% endif %}
+        </div>
+        <div class="meta">Time: {{ yesterday_run.time }}</div>
+        <div class="meta">{{ yesterday_run.detail }}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-top">
+          <div class="platform">🕒 Today (Aaj)</div>
+          {% if today_run.status == 'RAN' %}
+            <span class="badge badge-ok">RAN</span>
+          {% elif today_run.status == 'ERROR' %}
+            <span class="badge badge-err">ERROR</span>
+          {% else %}
+            <span class="badge badge-idle">PENDING / MISSED</span>
+          {% endif %}
+        </div>
+        <div class="meta">Time: {{ today_run.time }}</div>
+        <div class="meta">{{ today_run.detail }}</div>
+      </div>
+    </div>
+
     <div class="grid">
       {% for card in cards %}
       <div class="card">
         <div class="card-top">
           <div class="platform">{{ card.label }}</div>
           {% if card.status == 'OK' %}
-            <span class="badge badge-ok">RUNNING / OK</span>
+            <span class="badge badge-ok">BOT OK</span>
           {% elif card.status == 'ERROR' %}
-            <span class="badge badge-err">ERROR</span>
+            <span class="badge badge-err">BOT ERROR</span>
           {% else %}
             <span class="badge badge-idle">NO BOT RUN YET</span>
           {% endif %}
         </div>
         <div class="stat">{{ card.count }} <span style="font-size:13px;font-weight:500;color:#94a3b8">SKUs</span></div>
+        <div class="meta">Scrape Status: <strong style="color:{{ '#34d399' if card.scrape_ok else '#f87171' }}">{{ 'COMPLETE' if card.scrape_ok else 'EMPTY' }}</strong></div>
+        <div class="meta">Catalog Updated: {{ card.catalog_ts }}</div>
         <div class="meta">Last Bot Run: {{ card.last_run }}</div>
         {% if card.status == 'ERROR' %}
           <div class="error-box"><strong>Error:</strong> {{ card.detail }}</div>
