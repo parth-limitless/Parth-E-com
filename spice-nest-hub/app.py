@@ -4093,29 +4093,9 @@ PAGE = """<!doctype html>
       <a href="/amazon-seller" class="btn" style="background: #f59e0b; color: #111827; padding: 8px 16px; font-weight: 700; text-decoration: none;">
         🟠 Amazon Catalog
       </a>
-      <!-- 📤 Upload Flipkart JSON -->
-      <button type="button" class="btn" style="background: #2874f0; color: #fff; border: 1px solid rgba(255,255,255,0.2); cursor: pointer; padding: 8px 14px; border-radius: 8px; font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; gap: 6px;" onclick="document.getElementById('flipkartJsonFileInput').click()">
-        📤 Upload Flipkart JSON
-      </button>
-      <input type="file" id="flipkartJsonFileInput" accept=".json" style="display:none;" onchange="handleFlipkartJsonUpload(this)">
-
-      <!-- 📤 Upload Meesho JSON -->
-      <button type="button" class="btn" style="background: #e11d48; color: #fff; border: 1px solid rgba(255,255,255,0.2); cursor: pointer; padding: 8px 14px; border-radius: 8px; font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; gap: 6px;" onclick="document.getElementById('meeshoJsonFileInput').click()">
-        📤 Upload Meesho JSON
-      </button>
-      <input type="file" id="meeshoJsonFileInput" accept=".json" style="display:none;" onchange="handleMeeshoJsonUpload(this)">
-
-      <!-- 📤 Upload Amazon JSON -->
-      <button type="button" class="btn" style="background: #f59e0b; color: #000; border: 1px solid rgba(0,0,0,0.2); cursor: pointer; padding: 8px 14px; border-radius: 8px; font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; gap: 6px;" onclick="document.getElementById('amazonJsonFileInput').click()">
-        📤 Upload Amazon JSON
-      </button>
-      <input type="file" id="amazonJsonFileInput" accept=".json" style="display:none;" onchange="handleAmazonJsonUpload(this)">
-
-      <!-- 📤 Upload JioMart JSON -->
-      <button type="button" class="btn" style="background: #0284c7; color: #fff; border: 1px solid rgba(255,255,255,0.2); cursor: pointer; padding: 8px 14px; border-radius: 8px; font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; gap: 6px;" onclick="document.getElementById('jiomartJsonFileInput').click()">
-        📤 Upload JioMart JSON
-      </button>
-      <input type="file" id="jiomartJsonFileInput" accept=".json" style="display:none;" onchange="handleJiomartJsonUpload(this)">
+      <a href="/monitor" class="btn" style="background: #0ea5e9; color: #fff; padding: 8px 16px; font-weight: 700; text-decoration: none;">
+        🩺 Bot Monitor
+      </a>
       <form method="post" action="/check" style="display:inline">
         <button class="primary" {% if state.running %}disabled{% endif %}>
           {% if state.running %}⏳ Running Scan...{% else %}🔄 Scan All Now (Manual){% endif %}
@@ -5357,6 +5337,58 @@ def api_gemini_chat():
         resp = jsonify({"status": "ERROR", "msg": str(exc)})
         resp.headers["Access-Control-Allow-Origin"] = "*"
         return resp, 500
+
+
+@app.route("/monitor")
+def monitor_dashboard():
+    conn = sqlite3.connect(DB)
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS automation_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_at TEXT,
+            platform TEXT,
+            status TEXT,
+            detail TEXT
+        )
+        """
+    )
+
+    def _count(table: str) -> int:
+        try:
+            return cur.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        except Exception:
+            return 0
+
+    counts = {
+        "flipkart": _count("flipkart_catalog"),
+        "meesho": _count("meesho_public_catalog"),
+        "amazon": _count("amazon_catalog") + _count("amazon_watchlist"),
+    }
+    labels = {"flipkart": "Flipkart", "meesho": "Meesho", "amazon": "Amazon"}
+    cards = []
+    for plat in ("flipkart", "meesho", "amazon"):
+        row = cur.execute(
+            "SELECT run_at, status, detail FROM automation_runs WHERE platform=? ORDER BY id DESC LIMIT 1",
+            (plat,),
+        ).fetchone()
+        cards.append(
+            {
+                "label": labels[plat],
+                "count": counts[plat],
+                "status": row["status"] if row else "IDLE",
+                "last_run": row["run_at"] if row else "Never",
+                "detail": row["detail"] if row else "Waiting for 8:00 AM bot run",
+            }
+        )
+
+    logs = cur.execute(
+        "SELECT run_at, platform, status, detail FROM automation_runs ORDER BY id DESC LIMIT 30"
+    ).fetchall()
+    conn.close()
+    return render_template("monitor_dashboard.html", cards=cards, logs=logs)
 
 
 if __name__ == "__main__":

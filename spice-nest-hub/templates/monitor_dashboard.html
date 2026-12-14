@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Spice Nest Hub — Bot & System Monitor</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0b0f19; color: #e2e8f0; padding: 24px; }
+    .container { max-width: 1280px; margin: 0 auto; }
+    .header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid #1e293b; }
+    .title h1 { font-size: 24px; color: #f8fafc; }
+    .title p { color: #94a3b8; font-size: 13px; margin-top: 4px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .btn { padding: 9px 16px; border-radius: 8px; font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; border: none; color: #fff; background: #1e293b; transition: opacity .15s; }
+    .btn:hover { opacity: 0.9; }
+    .btn-primary { background: linear-gradient(135deg, #0ea5e9, #0284c7); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 28px; }
+    .card { background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 18px; }
+    .card-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .platform { font-size: 16px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .badge-ok { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); }
+    .badge-err { background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); }
+    .badge-idle { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.3); }
+    .stat { font-size: 28px; font-weight: 800; color: #f8fafc; margin-bottom: 6px; }
+    .meta { font-size: 12px; color: #94a3b8; line-height: 1.5; word-break: break-word; }
+    .error-box { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.25); color: #fca5a5; font-size: 12px; }
+    .table-wrap { background: #111827; border: 1px solid #1f2937; border-radius: 12px; overflow: hidden; }
+    .table-head { padding: 14px 18px; border-bottom: 1px solid #1f2937; font-size: 15px; font-weight: 700; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 12px 16px; border-bottom: 1px solid #1f2937; }
+    th { color: #94a3b8; font-weight: 600; font-size: 11px; text-transform: uppercase; background: #0f172a; }
+    tr:last-child td { border-bottom: none; }
+    .empty { padding: 24px; text-align: center; color: #64748b; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="title">
+        <h1>🩺 Bot & System Monitor</h1>
+        <p>Live platform catalog counts, 8:00 AM automation status, and error diagnostics</p>
+      </div>
+      <div class="actions">
+        <a href="/" class="btn">← Home</a>
+        <a href="/flipkart-seller" class="btn">Flipkart</a>
+        <a href="/meesho-catalog" class="btn">Meesho</a>
+        <a href="/amazon-seller" class="btn">Amazon</a>
+        <button onclick="location.reload()" class="btn btn-primary">↻ Refresh</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      {% for card in cards %}
+      <div class="card">
+        <div class="card-top">
+          <div class="platform">{{ card.label }}</div>
+          {% if card.status == 'OK' %}
+            <span class="badge badge-ok">RUNNING / OK</span>
+          {% elif card.status == 'ERROR' %}
+            <span class="badge badge-err">ERROR</span>
+          {% else %}
+            <span class="badge badge-idle">NO BOT RUN YET</span>
+          {% endif %}
+        </div>
+        <div class="stat">{{ card.count }} <span style="font-size:13px;font-weight:500;color:#94a3b8">SKUs</span></div>
+        <div class="meta">Last Bot Run: {{ card.last_run }}</div>
+        {% if card.status == 'ERROR' %}
+          <div class="error-box"><strong>Error:</strong> {{ card.detail }}</div>
+        {% elif card.detail %}
+          <div class="meta" style="margin-top:6px;">{{ card.detail }}</div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="table-wrap">
+      <div class="table-head">Recent Automation & Sync Logs (Last 30 Runs)</div>
+      {% if logs %}
+      <table>
+        <thead>
+          <tr>
+            <th>Run Time</th>
+            <th>Platform</th>
+            <th>Status</th>
+            <th>Detail / Error Message</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in logs %}
+          <tr>
+            <td>{{ row.run_at }}</td>
+            <td style="text-transform:uppercase;font-weight:600">{{ row.platform }}</td>
+            <td>
+              {% if row.status == 'OK' %}
+                <span class="badge badge-ok">OK</span>
+              {% else %}
+                <span class="badge badge-err">{{ row.status }}</span>
+              {% endif %}
+            </td>
+            <td style="color:#cbd5e1">{{ row.detail }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <div class="empty">Abhi tak koi 8:00 AM automation run log nahi hua hai.</div>
+      {% endif %}
+    </div>
+  </div>
+</body>
+</html>
