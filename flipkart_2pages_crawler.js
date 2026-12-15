@@ -1,12 +1,29 @@
 // ==============================================================================
-// 🌶️ SPICE NEST - RESILIENT DAILY FLIPKART 2-PAGE SCRAPER (Class-Independent)
+// 🌶️ SPICE NEST - HUMAN-LIKE FLIPKART PACK-OF + GRAM VARIANT SCRAPER
 // ==============================================================================
 (async () => {
   console.clear();
-  console.log("%c🌶️ SPICE NEST FLIPKART 2-PAGE CRAWLER STARTED", "color: #2874f0; font-weight: bold; font-size: 16px;");
+  console.log("%c🌶️ SPICE NEST FLIPKART DEEP VARIANT CRAWLER STARTED", "color: #2874f0; font-weight: bold; font-size: 16px;");
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const humanSleep = () => new Promise((r) => setTimeout(r, 400 + Math.floor(Math.random() * 500)));
   const items = new Map();
+  const queuedUrls = new Map();
+
+  const getPid = (url, fallback = "") => {
+    const m = (url || "").match(/[?&]pid=([A-Z0-9_-]+)/i) || (url || "").match(/\/p\/([a-zA-Z0-9_-]+)/);
+    return (fallback || (m && m[1]) || "").trim();
+  };
+
+  const extractPriceMrp = (text) => {
+    const clean = (text || "").replace(/₹\s*[\d,]+(?:\.\d+)?\s*\/\s*[\d.]*\s*(?:g|gm|kg|ml|l|unit|pc)/gi, "");
+    const nums = [...clean.matchAll(/₹\s*([\d,]+(?:\.\d+)?)/g)]
+      .map((m) => parseFloat(m[1].replace(/,/g, "")))
+      .filter((n) => !isNaN(n) && n > 0);
+    if (!nums.length) return null;
+    const price = nums[0];
+    const mrp = nums.find((n, i) => i > 0 && n >= price) || price;
+    return { price, mrp };
+  };
 
   const findCard = (a) => {
     let el = a;
@@ -17,92 +34,160 @@
     return a.closest("[data-id]") || a;
   };
 
-  const extractFromDoc = (doc, isLiveDom = false) => {
-    const links = Array.from(doc.querySelectorAll("a[href*='/p/'], a[href*='pid=']"));
-    links.forEach((a) => {
+  const parseListingDoc = (doc, highlight = false) => {
+    let added = 0;
+    for (const a of doc.querySelectorAll("a[href*='/p/'], a[href*='pid=']")) {
       const href = a.href || a.getAttribute("href") || "";
-      const fullUrl = href.startsWith("http") ? href : `https://www.flipkart.com${href}`;
-      const pidMatch = fullUrl.match(/pid=([a-zA-Z0-9_-]+)/) || fullUrl.match(/\/p\/([a-zA-Z0-9_-]+)/);
-      let pid = pidMatch ? pidMatch[1] : "";
+      const product_url = new URL(href, location.origin).href;
+      const product_id = getPid(product_url);
+      if (!product_id || queuedUrls.has(product_id)) continue;
 
       const card = findCard(a);
-      const cardText = (card.innerText || a.innerText || "").trim().replace(/\n+/g, " | ");
-      if (!cardText.includes("₹")) return;
-
-      const prices = [...cardText.matchAll(/₹\s*([\d,]+(?:\.\d+)?)/g)].map((m) => parseFloat(m[1].replace(/,/g, "")));
-      if (!prices.length) return;
-      const sellingPrice = prices[0];
-      const mrp = prices.length > 1 ? prices[1] : sellingPrice;
+      const rawText = (card.innerText || card.textContent || "").replace(/\s+/g, " ").trim();
+      const pm = extractPriceMrp(rawText);
+      if (!pm) continue;
 
       const img = card.querySelector("img");
-      const imgSrc = img ? (img.currentSrc || img.src || img.getAttribute("src") || "") : "";
-      let title = a.getAttribute("title") || (img && img.getAttribute("alt")) || "";
-      if (!title) {
-        const lines = cardText.split("|").map((s) => s.trim()).filter((s) => s.length > 6 && !s.includes("₹") && !/^\d+\.\d+$/.test(s));
-        title = lines[0] || "Spice Nest Product";
+      const image_url = img ? (img.currentSrc || img.getAttribute("src") || "") : "";
+      let name = (a.getAttribute("title") || (img && img.getAttribute("alt")) || "").replace(/\s+/g, " ").trim();
+      if (!name) {
+        const lines = rawText.split("|").map((s) => s.trim()).filter((s) => s.length > 6 && !s.includes("₹"));
+        name = lines[0] || "Spice Nest Product";
       }
 
-      const weightMatch = cardText.match(/(\d+\s*(?:g|gm|kg|ml|l|x\s*\d+\s*(?:g|gm|kg)))/i);
-      if (weightMatch && !title.toLowerCase().includes(weightMatch[1].toLowerCase())) {
-        title = `${title} (${weightMatch[1]})`;
+      queuedUrls.set(product_id, product_url);
+      items.set(product_id, {
+        product_id,
+        name,
+        price: pm.price,
+        mrp: pm.mrp,
+        rating: 4.2,
+        review_count: 0,
+        product_url,
+        image_url,
+        in_stock: !/(out of stock|currently unavailable|sold out)/i.test(rawText),
+      });
+      added++;
+      if (highlight) {
+        try { card.style.outline = "3px solid #10b981"; } catch (e) {}
       }
-
-      if (!pid) pid = title.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 20);
-      if (!items.has(pid)) {
-        const ratingMatch = cardText.match(/(\d\.\d)\s*[★*]?/);
-        const reviewsMatch = cardText.match(/\(([\d,]+)\)/);
-        if (isLiveDom) {
-          try { card.style.outline = "3px solid #10b981"; } catch (e) {}
-        }
-        items.set(pid, {
-          id: pid,
-          product_id: pid,
-          name: title,
-          title: title,
-          price: sellingPrice,
-          mrp: mrp,
-          rating: ratingMatch ? parseFloat(ratingMatch[1]) : 4.2,
-          review_count: reviewsMatch ? parseInt(reviewsMatch[1].replace(/,/g, ""), 10) : 25,
-          url: fullUrl,
-          product_url: fullUrl,
-          image_url: imgSrc,
-          in_stock: !cardText.toLowerCase().includes("out of stock"),
-        });
-      }
-    });
+    }
+    return added;
   };
 
-  for (const pt of [0.25, 0.5, 0.75, 1.0]) {
-    window.scrollTo({ top: document.body.scrollHeight * pt, behavior: "smooth" });
-    await sleep(600);
-    extractFromDoc(document, true);
-  }
-  console.log(`✅ Page 1 Done: ${items.size} products`);
+  const parsePdpHtml = (html, url, fallbackPid) => {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const product_id = getPid(url, fallbackPid);
 
-  try {
-    const p2 = new URL(window.location.href);
-    p2.searchParams.set("page", "2");
-    const resp = await fetch(p2.href, { credentials: "include" });
-    if (resp.ok) {
-      const doc2 = new DOMParser().parseFromString(await resp.text(), "text/html");
-      extractFromDoc(doc2, false);
+    let ld = null;
+    for (const s of doc.querySelectorAll('script[type="application/ld+json"]')) {
+      try {
+        const parsed = JSON.parse(s.textContent);
+        const arr = Array.isArray(parsed) ? parsed : [parsed];
+        const prod = arr.find((x) => x && x["@type"] === "Product");
+        if (prod) { ld = prod; break; }
+      } catch (_) {}
     }
-  } catch (e) {
-    console.warn("Page 2 fetch warning:", e);
+
+    const bodyText = (doc.body ? doc.body.textContent : "").replace(/\s+/g, " ");
+    const qtyMatch = bodyText.match(/Selected Quantity:\s*([0-9x×.\s]+(?:g|gm|kg|ml|l))/i);
+    const packMatch = bodyText.match(/Selected Pack of:\s*(\d+)/i);
+    const selectedQty = qtyMatch ? qtyMatch[1].trim() : "";
+    const selectedPack = packMatch ? `Pack of ${packMatch[1].trim()}` : "";
+
+    let name = (ld && ld.name) || (doc.querySelector("h1") || {}).textContent || (doc.title || "").split("Price in India")[0] || "";
+    name = name.replace(/\s+/g, " ").trim();
+    if (selectedQty && name && !name.toLowerCase().includes(selectedQty.toLowerCase().replace(/\s+/g, ""))) {
+      name = `${name} (${selectedQty})`;
+    }
+    if (selectedPack && name && !name.toLowerCase().includes(selectedPack.toLowerCase())) {
+      name = `${name} [${selectedPack}]`;
+    }
+
+    const offer = ld && ld.offers ? (Array.isArray(ld.offers) ? ld.offers[0] : ld.offers) : null;
+    let price = offer && offer.price ? parseFloat(offer.price) : 0;
+    if (!price) {
+      const pm = extractPriceMrp(bodyText);
+      if (pm) price = pm.price;
+    }
+    const mrp = price;
+    const rating = ld && ld.aggregateRating && ld.aggregateRating.ratingValue ? parseFloat(ld.aggregateRating.ratingValue) : 4.2;
+    const review_count = ld && ld.aggregateRating && (ld.aggregateRating.ratingCount || ld.aggregateRating.reviewCount)
+      ? parseInt(ld.aggregateRating.ratingCount || ld.aggregateRating.reviewCount, 10) : 0;
+    const image_url = (ld && ld.image ? (Array.isArray(ld.image) ? ld.image[0] : ld.image) : "") || "";
+    const in_stock = offer && offer.availability
+      ? !/OutOfStock/i.test(offer.availability)
+      : !/(currently out of stock|sold out|currently unavailable)/i.test(bodyText);
+
+    // Follow BOTH Quantity/Gram links (340g, 370g, 740g, 1kg) AND Pack-of links (1, 2, 3, 4)
+    const siblingLinks = [];
+    for (const a of doc.querySelectorAll("a[href*='/p/'][href*='pid=']")) {
+      const txt = (a.textContent || "").replace(/\s+/g, " ").trim();
+      const isQty = /^\d+(?:\.\d+)?\s*(?:[x×]\s*\d+(?:\.\d+)?)?\s*(?:g|gm|kg|ml|l)\b/i.test(txt);
+      const isPack = /^(?:pack\s*of\s*)?[1-9]\d?$/i.test(txt);
+      if (isQty || isPack) {
+        const href = new URL(a.getAttribute("href"), location.origin).href;
+        const spid = getPid(href);
+        if (spid) siblingLinks.push({ pid: spid, url: href });
+      }
+    }
+
+    return {
+      item: (product_id && name && price > 0)
+        ? { product_id, name, price, mrp, rating, review_count, product_url: url, image_url, in_stock }
+        : null,
+      siblingLinks,
+    };
+  };
+
+  console.log("🚀 Step 1: Scanning listing pages...");
+  parseListingDoc(document, true);
+  const curPage = parseInt(new URL(location.href).searchParams.get("page") || "1", 10);
+  for (let p = 1; p <= 5; p++) {
+    if (p === curPage) continue;
+    const u = new URL(location.href);
+    u.searchParams.set("page", String(p));
+    try {
+      const resp = await fetch(u.href, { credentials: "include" });
+      if (!resp.ok) break;
+      const doc = new DOMParser().parseFromString(await resp.text(), "text/html");
+      const added = parseListingDoc(doc, false);
+      if (added === 0 && p > curPage) break;
+    } catch (_) { break; }
+  }
+
+  console.log(`🔍 Step 2: Human-like deep scan of ${queuedUrls.size} base products for Pack-of & Gram variants...`);
+  const visited = new Set();
+  const queue = Array.from(queuedUrls.entries());
+  while (queue.length > 0) {
+    const [pid, url] = queue.shift();
+    if (visited.has(pid)) continue;
+    visited.add(pid);
+    try {
+      const resp = await fetch(url, { credentials: "include" });
+      if (resp.ok) {
+        const { item, siblingLinks } = parsePdpHtml(await resp.text(), url, pid);
+        if (item) items.set(item.product_id, item);
+        for (const s of siblingLinks) {
+          if (!visited.has(s.pid) && !queuedUrls.has(s.pid)) {
+            queuedUrls.set(s.pid, s.url);
+            queue.push([s.pid, s.url]);
+          }
+        }
+      }
+    } catch (_) {}
+    if (visited.size % 10 === 0 || queue.length === 0) {
+      console.log(`⏳ Deep scan: ${visited.size}/${queuedUrls.size} checked | Total SKUs: ${items.size}`);
+    }
+    await humanSleep();
   }
 
   const allItems = Array.from(items.values());
-  console.log(`🎉 Total ${allItems.length} products captured!`);
-  if (!allItems.length) {
-    alert("⚠️ Koi products capture nahi hue! Flipkart search page par check karein.");
-    return;
-  }
-
   const todayStr = new Date().toISOString().split("T")[0];
-  const blob = new Blob([JSON.stringify(allItems, null, 2)], { type: "application/json" });
+  const fileName = `flipkart_all_variants_${allItems.length}_products_${todayStr}.json`;
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = `flipkart_all_${allItems.length}_products_2pages_${todayStr}.json`;
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(allItems, null, 2)], { type: "application/json" }));
+  link.download = fileName;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -116,8 +201,8 @@
         body: JSON.stringify(allItems),
       });
       if (res.ok) { syncedUrl = hub; break; }
-    } catch (e) {}
+    } catch (_) {}
   }
 
-  alert(`✅ SUCCESS!\n• Total ${allItems.length} products captured (Page 1 + 2)\n• JSON downloaded\n${syncedUrl ? `• Synced to ${syncedUrl}` : "• Hub par Upload JSON button se file upload kar dein"}`);
+  alert(`✅ DONE!\n• Total ${allItems.length} exact SKUs (Pack-of + Gram variants) captured!\n• Downloaded: ${fileName}\n${syncedUrl ? `• Synced to ${syncedUrl}` : "• Hub par Upload JSON se file upload kar dein"}`);
 })();
