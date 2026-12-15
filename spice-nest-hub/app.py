@@ -2029,7 +2029,6 @@ def meesho_catalog_dashboard():
     """Meesho Public Catalog & Production Store Tracker Intelligence Dashboard."""
     try:
         import meesho_catalog_sync
-        from meesho_tracker.runner import TrackerRunner
         api_key = get_system_setting("SCRAPINGBEE_API_KEY", "")
         data = meesho_catalog_sync.get_meesho_dashboard_analytics(DB)
         import meesho_analytics_engine
@@ -2042,6 +2041,7 @@ def meesho_catalog_dashboard():
     
         # Fetch Tracker Health & Diagnostics
         try:
+            from meesho_tracker.runner import TrackerRunner
             runner = TrackerRunner()
             tracker_health = runner.get_health_status()
         except Exception as e:
