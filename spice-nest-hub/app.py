@@ -1700,7 +1700,95 @@ def flipkart_seller_dashboard():
     data["catalog_items"] = catalog_rows
     data["changes_items"] = delta_analytics.get("changes_items", [])
     data["delta_summary"] = delta_analytics.get("summary", {})
-    return render_template("flipkart_dashboard.html", data=data)
+    try:
+        with sqlite3.connect(DB) as conn:
+            conn.row_factory = sqlite3.Row
+            seller_listings = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM flipkart_seller_listings ORDER BY updated_at DESC, product_title ASC"
+                ).fetchall()
+            ]
+    except sqlite3.OperationalError:
+        seller_listings = []
+    return render_template("flipkart_dashboard.html", data=data, seller_listings=seller_listings)
+
+
+@app.post("/api/flipkart/upload-seller-xls")
+def api_flipkart_upload_seller_xls():
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"status": "ERROR", "message": "No Excel file uploaded"}), 400
+    import pandas as pd
+    import datetime as _dt
+
+    df = pd.read_excel(f, sheet_name=0)
+    required = ["Product Title", "Seller SKU Id", "Listing Status", "MRP", "Your Selling Price", "Bank Settlement"]
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        return jsonify({"status": "ERROR", "message": f"Missing columns: {', '.join(missing)}"}), 400
+
+    def _num(val):
+        try:
+            s = str(val).replace(",", "").replace("₹", "").strip()
+            return float(s) if s and s.lower() != "nan" else None
+        except Exception:
+            return None
+
+    now_ts = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    saved = 0
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS flipkart_seller_listings (
+                seller_sku_id TEXT PRIMARY KEY,
+                product_title TEXT,
+                listing_status TEXT,
+                mrp REAL,
+                selling_price REAL,
+                bank_settlement REAL,
+                prev_selling_price REAL,
+                prev_bank_settlement REAL,
+                updated_at TEXT
+            )
+            """
+        )
+        for _, row in df.iterrows():
+            sku = str(row.get("Seller SKU Id") or "").strip()
+            title = str(row.get("Product Title") or "").strip()
+            status = str(row.get("Listing Status") or "").strip()
+            mrp = _num(row.get("MRP"))
+            sp = _num(row.get("Your Selling Price"))
+            bs = _num(row.get("Bank Settlement"))
+            # Skip Flipkart's description/header row
+            if not sku or sku.lower() == "nan" or (mrp is None and sp is None and bs is None):
+                continue
+            prev = conn.execute(
+                "SELECT selling_price, bank_settlement FROM flipkart_seller_listings WHERE seller_sku_id=?",
+                (sku,),
+            ).fetchone()
+            prev_sp = prev[0] if prev else sp
+            prev_bs = prev[1] if prev else bs
+            conn.execute(
+                """
+                INSERT INTO flipkart_seller_listings
+                (seller_sku_id, product_title, listing_status, mrp, selling_price, bank_settlement, prev_selling_price, prev_bank_settlement, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(seller_sku_id) DO UPDATE SET
+                    product_title=excluded.product_title,
+                    listing_status=excluded.listing_status,
+                    mrp=excluded.mrp,
+                    prev_selling_price=flipkart_seller_listings.selling_price,
+                    prev_bank_settlement=flipkart_seller_listings.bank_settlement,
+                    selling_price=excluded.selling_price,
+                    bank_settlement=excluded.bank_settlement,
+                    updated_at=excluded.updated_at
+                """,
+                (sku, title, status, mrp or 0.0, sp or 0.0, bs or 0.0, prev_sp or 0.0, prev_bs or 0.0, now_ts),
+            )
+            saved += 1
+        conn.commit()
+    return jsonify({"status": "SUCCESS", "saved": saved, "updated_at": now_ts})
 
 
 def _record_amazon_snapshot_and_diff(conn, rows, now_iso):

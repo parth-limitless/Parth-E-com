@@ -714,6 +714,85 @@
   </script>
 
   {% include '_gemini_widget.html' %}
+  <!-- 📊 Flipkart Seller Listings & Bank Settlement (.xls/.xlsx) -->
+  <div style="max-width:1400px;margin:28px auto;padding:20px;background:#111827;border:1px solid #1f2937;border-radius:14px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+      <div>
+        <h2 style="margin:0;font-size:18px;color:#f8fafc;">📊 Flipkart Seller Listings & Bank Settlement ({{ seller_listings|length if seller_listings else 0 }} SKUs)</h2>
+        <p style="margin:4px 0 0;font-size:12px;color:#94a3b8;">Daily Flipkart Seller Excel (.xls / .xlsx) upload karein — Product Title, Seller SKU Id, Listing Status, MRP, Selling Price &amp; Bank Settlement</p>
+      </div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+        <input type="text" id="sellerXlsSearch" placeholder="Search SKU or Title..." oninput="filterSellerXls()" style="padding:8px 12px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:13px;">
+        <button type="button" onclick="document.getElementById('sellerXlsInput').click()" style="background:#10b981;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-weight:700;font-size:13px;cursor:pointer;">
+          📤 Upload Seller Excel (.xls/.xlsx)
+        </button>
+        <input type="file" id="sellerXlsInput" accept=".xls,.xlsx" style="display:none;" onchange="uploadSellerXls(this)">
+      </div>
+    </div>
+
+    {% if seller_listings %}
+    <div style="overflow-x:auto;max-height:520px;overflow-y:auto;border:1px solid #1f2937;border-radius:10px;">
+      <table id="sellerXlsTable" style="width:100%;border-collapse:collapse;font-size:13px;">
+        <thead style="position:sticky;top:0;background:#0f172a;z-index:1;">
+          <tr>
+            <th style="text-align:left;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Product Title</th>
+            <th style="text-align:left;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Seller SKU Id</th>
+            <th style="text-align:left;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Listing Status</th>
+            <th style="text-align:right;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">MRP</th>
+            <th style="text-align:right;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Your Selling Price</th>
+            <th style="text-align:right;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Bank Settlement</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for s in seller_listings %}
+          <tr class="seller-xls-row" style="border-bottom:1px solid #1f2937;">
+            <td style="padding:10px 12px;color:#f1f5f9;">{{ s.product_title }}</td>
+            <td style="padding:10px 12px;color:#38bdf8;font-family:monospace;">{{ s.seller_sku_id }}</td>
+            <td style="padding:10px 12px;">
+              <span style="padding:3px 8px;border-radius:999px;font-size:11px;font-weight:700;background:{{ 'rgba(16,185,129,0.15)' if s.listing_status == 'ACTIVE' else 'rgba(239,68,68,0.15)' }};color:{{ '#34d399' if s.listing_status == 'ACTIVE' else '#f87171' }};">{{ s.listing_status }}</span>
+            </td>
+            <td style="padding:10px 12px;text-align:right;color:#94a3b8;">₹{{ "%.0f"|format(s.mrp or 0) }}</td>
+            <td style="padding:10px 12px;text-align:right;color:#f8fafc;font-weight:700;">₹{{ "%.0f"|format(s.selling_price or 0) }}</td>
+            <td style="padding:10px 12px;text-align:right;color:#34d399;font-weight:700;">₹{{ "%.0f"|format(s.bank_settlement or 0) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div style="padding:24px;text-align:center;color:#64748b;border:1px dashed #334155;border-radius:10px;">
+      Abhi tak koi Flipkart Seller Excel upload nahi hua hai. Upar "Upload Seller Excel (.xls/.xlsx)" button se file upload karein.
+    </div>
+    {% endif %}
+  </div>
+
+  <script>
+    function filterSellerXls() {
+      const q = (document.getElementById('sellerXlsSearch').value || '').toLowerCase();
+      document.querySelectorAll('.seller-xls-row').forEach(tr => {
+        tr.style.display = tr.innerText.toLowerCase().includes(q) ? '' : 'none';
+      });
+    }
+    async function uploadSellerXls(input) {
+      if (!input.files || !input.files[0]) return;
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      try {
+        const res = await fetch('/api/flipkart/upload-seller-xls', { method: 'POST', body: fd });
+        const txt = await res.text();
+        const data = JSON.parse(txt);
+        if (data.status === 'SUCCESS') {
+          alert(`✅ ${data.saved} Seller SKUs saved & updated!`);
+          window.location.reload();
+        } else {
+          alert('Upload Error: ' + (data.message || 'Failed'));
+        }
+      } catch (e) {
+        alert('Upload failed: ' + e.message);
+      }
+      input.value = '';
+    }
+  </script>
 </body>
 </html>
 
