@@ -79,7 +79,7 @@ def log_run_to_db(platform: str, status: str, detail: str):
         conn.commit()
 
 
-def run_browser_job(name: str) -> bool:
+def run_browser_job(name: str, dry_run: bool = False) -> bool:
     from playwright.sync_api import sync_playwright
 
     cfg = JOBS[name]
@@ -117,10 +117,17 @@ def run_browser_job(name: str) -> bool:
             page.goto(cfg["url"], wait_until="domcontentloaded", timeout=60_000)
             page.wait_for_timeout(4000)
 
-            # Wrap IIFE so Playwright awaits its returned Promise cleanly
-            wrapped = f"async () => {{ return await ({js_code.strip().rstrip(';')}); }}"
-            # Console scripts are already `(async () => { ... })();`, so evaluate directly
-            page.evaluate(f"() => {{ return {js_code.strip().rstrip(';')}; }}")
+            if dry_run:
+                title = page.title()
+                log.info("🧪 DRY-RUN %s: page loaded OK | title=%s", name.upper(), title[:80])
+                browser.close()
+                return True
+
+            # Strip leading comment lines so Playwright properly awaits the IIFE Promise
+            clean_js = "\n".join(
+                ln for ln in js_code.splitlines() if not ln.lstrip().startswith("//")
+            ).strip().rstrip(";")
+            page.evaluate(f"async () => {{ return await ({clean_js}); }}")
             page.wait_for_timeout(2000)
 
             summary = alerts[-1] if alerts else "Completed without alert"
@@ -174,20 +181,27 @@ def main():
         default="all",
         help="Which platform job to run (default: all)",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Test browser page loads only without scraping/updating prices or DB",
+    )
     args = parser.parse_args()
 
     log.info("=" * 60)
-    log.info("🌶️ SPICE NEST DAILY 8AM AUTOMATION RUNNER (platform=%s)", args.platform)
+    log.info("🌶️ SPICE NEST DAILY 8AM AUTOMATION RUNNER (platform=%s, dry_run=%s)", args.platform, args.dry_run)
     log.info("=" * 60)
 
     if args.platform == "all":
         for name in ("flipkart", "meesho", "amazon"):
-            run_browser_job(name)
-        run_amazon_watchlist()
+            run_browser_job(name, dry_run=args.dry_run)
+        if not args.dry_run:
+            run_amazon_watchlist()
     elif args.platform == "watchlist":
-        run_amazon_watchlist()
+        if not args.dry_run:
+            run_amazon_watchlist()
     else:
-        run_browser_job(args.platform)
+        run_browser_job(args.platform, dry_run=args.dry_run)
 
     log.info("🏁 Daily automation cycle finished.")
 
