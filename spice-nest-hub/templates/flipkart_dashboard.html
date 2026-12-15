@@ -625,7 +625,14 @@
     function clearFlipkartCatalog() {
       if (!confirm("⚠️ Kya aap Flipkart uploaded catalog data delete karna chahte hain?")) return;
       fetch('/api/flipkart/clear-catalog', { method: 'POST' })
-        .then(res => res.json())
+        .then(async res => {
+        const txt = await res.text();
+        try {
+          return JSON.parse(txt);
+        } catch (e) {
+          throw new Error(`Server returned HTTP ${res.status} (Render deploy/restart ho raha hoga — 30 sec baad retry karein)`);
+        }
+      })
         .then(d => {
           alert('✅ Flipkart Catalog Clear Ho Gaya!');
           window.location.reload();
@@ -647,7 +654,14 @@
         body: formData,
         headers: { 'Accept': 'application/json' }
       })
-      .then(res => res.json())
+      .then(async res => {
+        const txt = await res.text();
+        try {
+          return JSON.parse(txt);
+        } catch (e) {
+          throw new Error(`Server returned HTTP ${res.status} (Render deploy/restart ho raha hoga — 30 sec baad retry karein)`);
+        }
+      })
       .then(data => {
         document.title = originalTitle;
         if (data.status === 'SUCCESS') {
