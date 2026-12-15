@@ -5443,6 +5443,12 @@ def monitor_dashboard():
     )
 
 
+try:
+    init()
+except Exception as _init_err:
+    print(f"Warning: startup init() failed: {_init_err}")
+
+
 if __name__ == "__main__":
     init()
     # Start randomized 24-hour scheduler daemon thread
