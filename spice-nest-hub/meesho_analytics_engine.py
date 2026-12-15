@@ -389,11 +389,14 @@ def get_meesho_store_alerts(db_path: str = "spicenest.db") -> Dict[str, Any]:
         price_hikes = []
         price_changes = []
         seen_price_change_pids = set()
-        recent_changes = cur.execute("""
-            SELECT * FROM meesho_changes 
-            WHERE change_type = 'PRICE_CHANGE' 
-            ORDER BY id DESC LIMIT 100
-        """).fetchall()
+        try:
+            recent_changes = cur.execute("""
+                SELECT * FROM meesho_changes 
+                WHERE change_type = 'PRICE_CHANGE' 
+                ORDER BY id DESC LIMIT 100
+            """).fetchall()
+        except sqlite3.OperationalError:
+            recent_changes = []
 
         for c in recent_changes:
             try:
