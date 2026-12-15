@@ -2021,54 +2021,58 @@ def set_system_setting(key: str, value: str):
 @app.route("/meesho-store-tracker")
 def meesho_catalog_dashboard():
     """Meesho Public Catalog & Production Store Tracker Intelligence Dashboard."""
-    import meesho_catalog_sync
-    from meesho_tracker.runner import TrackerRunner
-    api_key = get_system_setting("SCRAPINGBEE_API_KEY", "")
-    data = meesho_catalog_sync.get_meesho_dashboard_analytics(DB)
-    import meesho_analytics_engine
-    alerts = meesho_analytics_engine.get_meesho_store_alerts(DB)
-    intel = meesho_analytics_engine.enrich_catalog_with_intelligence(data.get("catalog", []), alerts=alerts)
-    data["catalog"] = intel["products"]
-    data["intelligence"] = intel["summary"]
-    data["alerts"] = alerts
-    masked_key = f"{api_key[:6]}...{api_key[-4:]}" if len(api_key) > 10 else ("Configured" if api_key else "")
+    try:
+        import meesho_catalog_sync
+        from meesho_tracker.runner import TrackerRunner
+        api_key = get_system_setting("SCRAPINGBEE_API_KEY", "")
+        data = meesho_catalog_sync.get_meesho_dashboard_analytics(DB)
+        import meesho_analytics_engine
+        alerts = meesho_analytics_engine.get_meesho_store_alerts(DB)
+        intel = meesho_analytics_engine.enrich_catalog_with_intelligence(data.get("catalog", []), alerts=alerts)
+        data["catalog"] = intel["products"]
+        data["intelligence"] = intel["summary"]
+        data["alerts"] = alerts
+        masked_key = f"{api_key[:6]}...{api_key[-4:]}" if len(api_key) > 10 else ("Configured" if api_key else "")
     
-    # Fetch Tracker Health & Diagnostics
-    try:
-        runner = TrackerRunner()
-        tracker_health = runner.get_health_status()
-    except Exception as e:
-        tracker_health = {"status": "UNKNOWN", "error": str(e)}
+        # Fetch Tracker Health & Diagnostics
+        try:
+            runner = TrackerRunner()
+            tracker_health = runner.get_health_status()
+        except Exception as e:
+            tracker_health = {"status": "UNKNOWN", "error": str(e)}
 
-    # Fetch 24h Buyer Monitor State
-    buyer_data = {}
-    try:
-        import meesho_buyer_monitor
-        meesho_buyer_monitor.init_buyer_monitor_db(DB)
-        buyer_prods = meesho_buyer_monitor.get_monitored_products(DB)
-        buyer_sched = meesho_buyer_monitor.get_scheduler_status(DB)
-        buyer_data = {
-            "products": buyer_prods,
-            "scheduler": buyer_sched,
-            "summary": {
-                "total": len(buyer_prods),
-                "active": sum(1 for p in buyer_prods if p.get("is_active")),
-                "in_stock": sum(1 for p in buyer_prods if p.get("current_availability") == "IN_STOCK"),
-                "price_drops": sum(1 for p in buyer_prods if (p.get("price_change_rs") or 0) < 0),
-                "price_hikes": sum(1 for p in buyer_prods if (p.get("price_change_rs") or 0) > 0)
+        # Fetch 24h Buyer Monitor State
+        buyer_data = {}
+        try:
+            import meesho_buyer_monitor
+            meesho_buyer_monitor.init_buyer_monitor_db(DB)
+            buyer_prods = meesho_buyer_monitor.get_monitored_products(DB)
+            buyer_sched = meesho_buyer_monitor.get_scheduler_status(DB)
+            buyer_data = {
+                "products": buyer_prods,
+                "scheduler": buyer_sched,
+                "summary": {
+                    "total": len(buyer_prods),
+                    "active": sum(1 for p in buyer_prods if p.get("is_active")),
+                    "in_stock": sum(1 for p in buyer_prods if p.get("current_availability") == "IN_STOCK"),
+                    "price_drops": sum(1 for p in buyer_prods if (p.get("price_change_rs") or 0) < 0),
+                    "price_hikes": sum(1 for p in buyer_prods if (p.get("price_change_rs") or 0) > 0)
+                }
             }
-        }
-    except Exception as e:
-        print(f"[Buyer Monitor Dashboard Error]: {e}")
+        except Exception as e:
+            print(f"[Buyer Monitor Dashboard Error]: {e}")
 
-    return render_template(
-        "meesho_dashboard.html",
-        data=data,
-        has_api_key=bool(api_key),
-        masked_key=masked_key,
-        tracker=tracker_health,
-        buyer_monitor=buyer_data
-    )
+        return render_template(
+            "meesho_dashboard.html",
+            data=data,
+            has_api_key=bool(api_key),
+            masked_key=masked_key,
+            tracker=tracker_health,
+            buyer_monitor=buyer_data
+        )
+    except Exception:
+        import traceback
+        return traceback.format_exc(), 500
 
 
 @app.post("/api/meesho-tracker/run-live")
