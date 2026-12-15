@@ -51,6 +51,38 @@
       </div>
     </div>
 
+    {% if bot_progress %}
+    <div class="table-wrap" style="margin-bottom: 18px;">
+      <div class="table-head">⚡ Live Bot Progress (Auto-refreshes every 5s)</div>
+      <table>
+        <thead>
+          <tr>
+            <th>Platform</th>
+            <th>Done / Total</th>
+            <th>Remaining</th>
+            <th>Current SKU</th>
+            <th>Status</th>
+            <th>Error (if any)</th>
+            <th>Updated</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for bp in bot_progress %}
+          <tr>
+            <td style="text-transform:uppercase;font-weight:700">{{ bp.platform }}</td>
+            <td><strong>{{ bp.done }}</strong> / {{ bp.total }}</td>
+            <td style="color:#fbbf24;font-weight:700">{{ bp.remaining }}</td>
+            <td>{{ bp.current_sku or '-' }}</td>
+            <td><span class="badge {{ 'badge-ok' if bp.status in ('OK', 'DONE', 'RUNNING') else 'badge-err' }}">{{ bp.status }}</span></td>
+            <td style="color:#fca5a5">{{ bp.error or '-' }}</td>
+            <td>{{ bp.updated_at }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
     <div class="grid" style="margin-bottom: 18px;">
       <div class="card">
         <div class="card-top">

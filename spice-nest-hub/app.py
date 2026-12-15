@@ -5349,6 +5349,59 @@ def api_gemini_chat():
         return resp, 500
 
 
+@app.post("/api/bot/progress")
+def api_bot_progress_post():
+    payload = request.get_json(silent=True) or {}
+    plat = str(payload.get("platform") or "flipkart")
+    done = int(payload.get("done") or 0)
+    total = int(payload.get("total") or 0)
+    remaining = max(0, total - done)
+    current_sku = str(payload.get("current_sku") or "")[:160]
+    status = str(payload.get("status") or "RUNNING")
+    error = str(payload.get("error") or "")[:500]
+    import datetime as _dt
+    now_ts = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS bot_progress (
+                platform TEXT PRIMARY KEY,
+                done INTEGER,
+                total INTEGER,
+                remaining INTEGER,
+                current_sku TEXT,
+                status TEXT,
+                error TEXT,
+                updated_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO bot_progress (platform, done, total, remaining, current_sku, status, error, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(platform) DO UPDATE SET
+                done=excluded.done, total=excluded.total, remaining=excluded.remaining,
+                current_sku=excluded.current_sku, status=excluded.status,
+                error=excluded.error, updated_at=excluded.updated_at
+            """,
+            (plat, done, total, remaining, current_sku, status, error, now_ts),
+        )
+        conn.commit()
+    return jsonify({"status": "OK", "done": done, "total": total, "remaining": remaining})
+
+
+@app.get("/api/bot/progress")
+def api_bot_progress_get():
+    with sqlite3.connect(DB) as conn:
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = [dict(r) for r in conn.execute("SELECT * FROM bot_progress").fetchall()]
+        except sqlite3.OperationalError:
+            rows = []
+    return jsonify({"progress": rows})
+
+
 @app.route("/monitor")
 def monitor_dashboard():
     conn = sqlite3.connect(DB)
@@ -5442,6 +5495,10 @@ def monitor_dashboard():
     logs = cur.execute(
         "SELECT run_at, platform, status, detail FROM automation_runs ORDER BY id DESC LIMIT 30"
     ).fetchall()
+    try:
+        bot_progress = [dict(r) for r in cur.execute("SELECT * FROM bot_progress ORDER BY updated_at DESC").fetchall()]
+    except sqlite3.OperationalError:
+        bot_progress = []
     conn.close()
     return render_template(
         "monitor_dashboard.html",
@@ -5450,6 +5507,7 @@ def monitor_dashboard():
         gemini=gemini_health,
         yesterday_run=yesterday_run,
         today_run=today_run,
+        bot_progress=bot_progress,
     )
 
 
