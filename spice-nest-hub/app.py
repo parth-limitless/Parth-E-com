@@ -1692,7 +1692,10 @@ def flipkart_seller_dashboard():
     data = flipkart_tracker.get_flipkart_dashboard_analytics(DB)
     with sqlite3.connect(DB) as conn:
         conn.row_factory = sqlite3.Row
-        catalog_rows = [dict(r) for r in conn.execute("SELECT * FROM flipkart_catalog ORDER BY last_seen DESC").fetchall()]
+        try:
+            catalog_rows = [dict(r) for r in conn.execute("SELECT * FROM flipkart_catalog ORDER BY last_seen DESC").fetchall()]
+        except sqlite3.OperationalError:
+            catalog_rows = []
         delta_analytics = flipkart_tracker.get_flipkart_delta_analytics(conn)
     data["catalog_items"] = catalog_rows
     data["changes_items"] = delta_analytics.get("changes_items", [])
@@ -1792,7 +1795,10 @@ def amazon_seller_dashboard():
                 (a, f"Amazon Product ({a})", f"https://www.amazon.in/dp/{a}")
             )
         conn.commit()
-        items = [dict(r) for r in conn.execute("SELECT * FROM amazon_catalog ORDER BY last_seen DESC").fetchall()]
+        try:
+            items = [dict(r) for r in conn.execute("SELECT * FROM amazon_catalog ORDER BY last_seen DESC").fetchall()]
+        except sqlite3.OperationalError:
+            items = []
         watchlist = [dict(r) for r in conn.execute("SELECT * FROM amazon_watchlist ORDER BY last_checked DESC, asin ASC").fetchall()]
         changes = [dict(r) for r in conn.execute("SELECT * FROM amazon_changes ORDER BY id DESC LIMIT 50").fetchall()]
     combined = {x.get("product_id"): x for x in items}
@@ -5445,6 +5451,13 @@ def monitor_dashboard():
         yesterday_run=yesterday_run,
         today_run=today_run,
     )
+
+
+@app.errorhandler(Exception)
+def handle_api_exception(exc):
+    if request.path.startswith("/api/"):
+        return jsonify({"status": "ERROR", "message": str(exc)}), 500
+    raise exc
 
 
 try:

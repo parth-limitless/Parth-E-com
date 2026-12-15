@@ -398,7 +398,7 @@
     <div class="col-md-6 col-xl-3">
       <div class="kpi-card">
         <div class="kpi-title">Expected 30-Day Revenue</div>
-        <div class="kpi-value" style="color: #60a5fa;">₹{{ "{:,.1f}".format(analysis.pred_30d_revenue) }}</div>
+        <div class="kpi-value" style="color: #60a5fa;">₹{{ "{:,.1f}".format(analysis.pred_30d_revenue | default(0)) }}</div>
         <div class="kpi-desc">Based on BG-NBD conditional order forecast</div>
       </div>
     </div>
