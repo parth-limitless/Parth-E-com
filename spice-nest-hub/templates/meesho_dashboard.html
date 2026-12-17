@@ -287,8 +287,11 @@
       font-weight: 700;
     }
   </style>
+  <link rel="stylesheet" href="/static/css/spicenest-pro.css">
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
 </head>
 <body>
+  {% include "_compare_nav.html" %}
 
   <!-- Top Navigation & Brand Header -->
   <header>
@@ -301,9 +304,7 @@
     </div>
 
     <div class="nav-actions">
-      <a href="/" class="btn-custom btn-outline-custom">🌶️ Price Hub</a>
-      <a href="/flipkart-seller" class="btn-custom btn-outline-custom">🛒 Flipkart Seller</a>
-      <a href="/meesho-catalog" class="btn-custom btn-primary-custom">📦 Meesho Catalog</a>
+      {% if is_admin %}
       <button type="button" onclick="document.getElementById('meeshoJsonFileInput').click()" class="btn-custom" style="background: #e11d48; color: #fff; box-shadow: 0 2px 10px rgba(225, 29, 72, 0.3);">
         📤 Upload Meesho JSON
       </button>
@@ -314,7 +315,8 @@
       <a href="/download/meesho-tracker-excel" class="btn-custom" style="background: #059669; color: #fff;">
         📊 Download Excel
       </a>
-      <a href="/export-meesho-csv" class="btn-custom btn-outline-custom">📄 Export CSV</a>
+      <a href="/meesho/export" class="btn-custom btn-outline-custom">📄 Export CSV</a>
+      {% endif %}
     </div>
   </header>
 
@@ -332,18 +334,16 @@
           </span>
         </div>
         <div style="display: flex; align-items: center; gap: 14px; margin-top: 6px; font-size: 13px; color: #cbd5e1; flex-wrap: wrap;">
-          <span><b style="color: #fbbf24; font-size: 14px;">★ 4.1</b> (9,272 Ratings)</span>
-          <span>&bull;</span>
-          <span><b>77</b> Followers</span>
-          <span>&bull;</span>
           <span><b style="color: #60a5fa;">{{ data.catalog|length }} Products Tracked</b> in Catalog</span>
         </div>
       </div>
     </div>
     <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+      {% if is_admin %}
       <button type="button" onclick="document.getElementById('meeshoJsonFileInput').click()" class="btn-custom" style="background: #e11d48; color: #fff; padding: 10px 18px; font-size: 13px; border-radius: 10px; font-weight: 700; box-shadow: 0 4px 14px rgba(225, 29, 72, 0.4);">
         📤 Upload Meesho JSON
       </button>
+      {% endif %}
       <a href="https://www.meesho.com/SpiceNestImpexPrivatelimited?ms=2" target="_blank" class="btn-custom" style="background: #be185d; color: #fff; padding: 10px 18px; font-size: 13px; border-radius: 10px; font-weight: 700;">
         Open Meesho Storefront ↗
       </a>
@@ -365,21 +365,21 @@
     <!-- Price Drops -->
     <div class="kpi-card green" style="cursor: pointer;" onclick="document.getElementById('priceChangeFilter').value='DROP'; applyFilters();" title="Click to filter products with price drops">
       <div class="kpi-header">
-        <span class="kpi-title">🔻 Price Kam Hua</span>
+        <span class="kpi-title">🔻 Price Drops</span>
         <span class="kpi-badge" style="background: rgba(16, 185, 129, 0.2); color: #6ee7b7;">Drops</span>
       </div>
       <div class="kpi-value" style="color: #34d399;">{{ data.alerts.price_drops|length }} SKUs</div>
-      <div class="kpi-subtitle">Pichle din se saste hue ➔</div>
+      <div class="kpi-subtitle">Lower than previous snapshot →</div>
     </div>
 
     <!-- Price Hikes -->
     <div class="kpi-card yellow" style="border-left-color: #ef4444; cursor: pointer;" onclick="document.getElementById('priceChangeFilter').value='HIKE'; applyFilters();" title="Click to filter products with price hikes">
       <div class="kpi-header">
-        <span class="kpi-title">🔺 Price Badha</span>
+        <span class="kpi-title">🔺 Price Increases</span>
         <span class="kpi-badge" style="background: rgba(239, 68, 68, 0.2); color: #fca5a5;">Hikes</span>
       </div>
       <div class="kpi-value" style="color: #f87171;">{{ data.alerts.price_hikes|length }} SKUs</div>
-      <div class="kpi-subtitle">Pichle din se rate badha ➔</div>
+      <div class="kpi-subtitle">Higher than previous snapshot →</div>
     </div>
 
     <!-- Avg Selling Price -->
@@ -410,8 +410,8 @@
       <div style="display: flex; align-items: center; gap: 10px;">
         <span style="font-size: 22px;">📊</span>
         <div>
-          <h3 style="font-size: 16px; font-weight: 800; color: #fff; margin: 0;">Daily Price Movement Tracker (Pichle Din Ke Hisab Se Price Analysis)</h3>
-          <span style="font-size: 12px; color: #94a3b8;">Kul <b>{{ data.alerts.price_changes|length }} products</b> me price changes detect hue hain</span>
+          <h3 style="font-size: 16px; font-weight: 800; color: #fff; margin: 0;">Daily Price Movement Tracker</h3>
+          <span style="font-size: 13px; color: #cbd5e1;"><b>{{ data.alerts.price_changes|length }} products</b> with detected price changes since the previous snapshot</span>
         </div>
       </div>
       <div style="display: flex; gap: 8px;">
@@ -458,7 +458,7 @@
           📈 Price History Trend
         </h3>
         <p style="font-size: 12px; color: var(--text-muted); margin: 3px 0 0 0;">
-          Har product ke pichle dino ke price changes aur trend ka live interactive graph
+          Interactive historical price movement and trend chart per SKU
         </p>
       </div>
 
@@ -476,7 +476,7 @@
 
         <!-- Timeframe Selector Dropdown -->
         <select id="chartGranularity" class="form-select-custom" onchange="loadMeeshoChart(document.getElementById('chartProductSelect').value)">
-          <option value="day">Din-wise (Daily)</option>
+          <option value="day">Daily View</option>
           <option value="7d">Last 7 Days</option>
           <option value="all">All Available History</option>
         </select>
@@ -504,8 +504,8 @@
       <div class="col-md-3">
         <select id="priceChangeFilter" class="form-select form-select-custom" onchange="applyFilters()">
           <option value="ALL">All Price Status</option>
-          <option value="DROP">🔻 Price Kam Hua (Drops: {{ data.alerts.price_drops|length }})</option>
-          <option value="HIKE">🔺 Price Badha (Hikes: {{ data.alerts.price_hikes|length }})</option>
+          <option value="DROP">🔻 Price Drops ({{ data.alerts.price_drops|length }})</option>
+          <option value="HIKE">🔺 Price Increases ({{ data.alerts.price_hikes|length }})</option>
           <option value="UNCHANGED">⚖️ Price Sthir (Unchanged)</option>
         </select>
       </div>
@@ -555,6 +555,7 @@
             <th style="width: 50px;">Item</th>
             <th>Product Title & SKU</th>
             <th>Product ID</th>
+            <th>Clean SKU</th>
             <th>Meesho Price</th>
             <th>MRP</th>
             <th>Rating</th>
@@ -610,6 +611,28 @@
             <td>
               <code style="color: #cbd5e1; background: #0f172a; border: 1px solid var(--border); padding: 3px 8px; border-radius: 6px; font-size: 12px;">{{ p.product_id }}</code>
             </td>
+            <td class="clean-sku-cell">
+              {% if not p.clean_sku or p.sku_status == 'NEEDS_REVIEW' or p.clean_sku.startswith('UNKNOWN:') %}
+                {% if is_admin %}
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input type="text" class="inline-sku-input" placeholder="Enter Clean SKU..." style="padding:5px 8px;border-radius:6px;border:1px solid #f59e0b88;background:#0f172a;color:#f8fafc;font-size:12px;width:190px;">
+                  <button type="button" data-raw-sku="{{ p.product_id }}" data-product-name="{{ p.name }}" onclick="saveInlineSku(this)" style="background:#3b82f6;color:#fff;border:none;padding:5px 10px;border-radius:6px;font-weight:700;font-size:11px;cursor:pointer;">Save</button>
+                </div>
+                {% else %}
+                <span style="color:#64748b;">—</span>
+                {% endif %}
+              {% else %}
+                <span class="clean-sku-text" style="color:#e2e8f0;font-weight:600;font-size:12px;">{{ p.clean_sku }}</span>
+                {% if p.sku_status == 'AUTO_FIXED' %}
+                  <span style="margin-left:6px;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(59,130,246,0.18);color:#60a5fa;">FIXED</span>
+                {% elif p.sku_status == 'MANUAL' %}
+                  <span style="margin-left:6px;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(168,85,247,0.18);color:#c084fc;">MANUAL</span>
+                {% endif %}
+                {% if is_admin %}
+                <button type="button" data-raw-sku="{{ p.product_id }}" data-product-name="{{ p.name }}" data-clean-sku="{{ p.clean_sku }}" onclick="editInlineSku(this)" title="Edit Clean SKU" style="margin-left:4px;background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:12px;padding:2px 4px;">✏️</button>
+                {% endif %}
+              {% endif %}
+            </td>
             <td>
               <div style="display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;">
                 <b style="color: #10b981; font-size: 15px;">₹{{ p.price }}</b>
@@ -651,8 +674,8 @@
               {% endif %}
             </td>
             <td>
-              <span style="color: #fbbf24; font-weight: 700;">★ {{ p.rating or 4.1 }}</span>
-              <span style="color: var(--text-muted); font-size: 11px;">({{ p.review_count or 150 }})</span>
+              <span style="color: #fbbf24; font-weight: 700;">★ {{ p.rating if p.rating is not none else '—' }}</span>
+              <span style="color: var(--text-muted); font-size: 11px;">({{ p.review_count if p.review_count is not none else '—' }})</span>
             </td>
             <td>
               {% if p.in_stock != 0 %}
@@ -674,7 +697,96 @@
         </tbody>
       </table>
     </div>
+    {% if is_admin and data.needs_review_items %}
+    <div style="margin:16px 20px 20px;padding:16px;background:#0f172a;border:1px solid #f59e0b55;border-radius:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <h3 style="margin:0;font-size:15px;color:#fbbf24;">⚠️ Missing / Needs Review SKUs ({{ data.needs_review_items|length }})</h3>
+        <button type="button" id="saveAllMeeshoBulkBtn" onclick="saveAllBulkSkus()" style="background:#10b981;color:#fff;border:none;padding:7px 14px;border-radius:8px;font-weight:700;font-size:12px;cursor:pointer;">💾 Save All Filled</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:340px;overflow-y:auto;">
+        {% for item in data.needs_review_items %}
+        <div class="bulk-review-row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px;background:#111827;border:1px solid #1f2937;border-radius:8px;">
+          <div style="flex:1;min-width:240px;">
+            <div style="font-size:12px;color:#38bdf8;font-family:monospace;">{{ item.product_id }}</div>
+            <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">{{ item.name }}</div>
+            {% if item.sku_reason %}<div style="font-size:11px;color:#fbbf24;margin-top:2px;">{{ item.sku_reason }}</div>{% endif %}
+          </div>
+          <input type="text" class="bulk-sku-input" data-raw-sku="{{ item.product_id }}" data-product-name="{{ item.name }}" placeholder="Enter Clean SKU..." style="padding:7px 10px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:13px;min-width:260px;">
+          <button type="button" onclick="saveSingleBulkSku(this)" style="background:#3b82f6;color:#fff;border:none;padding:7px 14px;border-radius:6px;font-weight:700;font-size:12px;cursor:pointer;">Save</button>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
   </div>
+  {% if is_admin %}
+  <script>
+    function editInlineSku(btn) {
+      const cell = btn.closest('.clean-sku-cell');
+      const current = btn.dataset.cleanSku || '';
+      const rawSku = btn.dataset.rawSku || '';
+      const productName = btn.dataset.productName || '';
+      const prevHtml = cell.innerHTML;
+      cell.innerHTML = `<div style="display:flex;gap:6px;align-items:center;"><input type="text" class="inline-sku-input" style="padding:5px 8px;border-radius:6px;border:1px solid #3b82f6;background:#0f172a;color:#f8fafc;font-size:12px;width:190px;"><button type="button" class="inline-save-btn" style="background:#3b82f6;color:#fff;border:none;padding:5px 10px;border-radius:6px;font-weight:700;font-size:11px;cursor:pointer;">Save</button><button type="button" class="inline-cancel-btn" style="background:#334155;color:#e2e8f0;border:none;padding:5px 8px;border-radius:6px;font-size:11px;cursor:pointer;">✕</button></div>`;
+      const inp = cell.querySelector('.inline-sku-input');
+      inp.value = current; inp.focus();
+      const saveBtn = cell.querySelector('.inline-save-btn');
+      saveBtn.dataset.rawSku = rawSku; saveBtn.dataset.productName = productName;
+      saveBtn.onclick = () => saveInlineSku(saveBtn);
+      cell.querySelector('.inline-cancel-btn').onclick = () => { cell.innerHTML = prevHtml; };
+    }
+    async function saveInlineSku(btn) {
+      const cell = btn.closest('.clean-sku-cell');
+      const clean_sku = (cell.querySelector('.inline-sku-input')?.value || '').trim();
+      if (!clean_sku) { alert('Please enter a Clean SKU name.'); return; }
+      btn.disabled = true; btn.textContent = '...';
+      const res = await fetch('/api/flipkart/sku-map/resolve', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ raw_sku: btn.dataset.rawSku || '', product_name: btn.dataset.productName || '', clean_sku })
+      });
+      const data = await res.json();
+      if (data.status === 'SUCCESS') {
+        const rawSku = btn.dataset.rawSku || '';
+        const productName = btn.dataset.productName || '';
+        cell.innerHTML = `<span class="clean-sku-text" style="color:#e2e8f0;font-weight:600;font-size:12px;"></span><span style="margin-left:6px;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(168,85,247,0.18);color:#c084fc;">MANUAL</span><button type="button" class="re-edit-btn" title="Edit Clean SKU" style="margin-left:4px;background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:12px;padding:2px 4px;">✏️</button>`;
+        cell.firstChild.textContent = data.clean_sku;
+        const eb = cell.querySelector('.re-edit-btn');
+        eb.dataset.rawSku = rawSku; eb.dataset.productName = productName; eb.dataset.cleanSku = data.clean_sku;
+        eb.onclick = () => editInlineSku(eb);
+      } else { alert('Error: ' + (data.message || 'Failed')); btn.disabled = false; btn.textContent = 'Save'; }
+    }
+    async function saveSingleBulkSku(btn) {
+      const inp = btn.closest('.bulk-review-row').querySelector('.bulk-sku-input');
+      const clean_sku = (inp?.value || '').trim();
+      if (!clean_sku) { alert('Please enter a Clean SKU name.'); return; }
+      btn.disabled = true; btn.textContent = '...';
+      const res = await fetch('/api/flipkart/sku-map/resolve', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ raw_sku: inp.dataset.rawSku || '', product_name: inp.dataset.productName || '', clean_sku })
+      });
+      const data = await res.json();
+      if (data.status === 'SUCCESS') window.location.reload();
+      else { alert('Error: ' + (data.message || 'Failed')); btn.disabled = false; btn.textContent = 'Save'; }
+    }
+    async function saveAllBulkSkus() {
+      const items = [];
+      document.querySelectorAll('.bulk-sku-input').forEach(inp => {
+        const val = (inp.value || '').trim();
+        if (val) items.push({ raw_sku: inp.dataset.rawSku || '', product_name: inp.dataset.productName || '', clean_sku: val });
+      });
+      if (!items.length) { alert('Please enter at least one Clean SKU first.'); return; }
+      const btn = document.getElementById('saveAllMeeshoBulkBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Saving...'; }
+      const res = await fetch('/api/flipkart/sku-map/resolve', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items })
+      });
+      const data = await res.json();
+      if (data.status === 'SUCCESS') { alert(`✅ ${data.saved} Clean SKUs saved!`); window.location.reload(); }
+      else { alert('Error: ' + (data.message || 'Failed')); if (btn) { btn.disabled = false; btn.textContent = '💾 Save All Filled'; } }
+    }
+  </script>
+  {% endif %}
 
   <script>
     function applyFilters() {
@@ -731,6 +843,7 @@
       visibleRows.forEach(row => tbody.appendChild(row));
     }
 
+    {% if is_admin %}
     // 📤 Handle Meesho JSON Upload
     function handleMeeshoJsonUpload(input) {
       if (!input.files || !input.files[0]) return;
@@ -741,7 +854,7 @@
 
     function uploadJsonFile(file) {
       if (!file.name.toLowerCase().endsWith('.json')) {
-        alert('⚠️ Kripya valid .json file upload karein!');
+        alert('⚠️ Please upload a valid .json file.');
         return;
       }
 
@@ -787,6 +900,7 @@
         }
       }
     });
+    {% endif %}
 
     // =========================================================================
     // 📈 Interactive Meesho Price History Chart Logic (Chart.js)
@@ -952,7 +1066,7 @@
         } else {
           logDiv.innerHTML = `
             <div style="color: #64748b; font-size: 11px; padding: 4px 0;">
-              ℹ️ Is product ka rate pichle records me sthir (stable) raha hai.
+              ℹ️ Price has remained stable across recorded snapshots.
             </div>
           `;
         }

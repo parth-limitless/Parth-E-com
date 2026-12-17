@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from bs4 import BeautifulSoup
-from selectolax.lexbor import LexborHTMLParser
+try:
+    from selectolax.lexbor import LexborHTMLParser
+    HAS_SELECTOLAX = True
+except (ImportError, Exception):
+    LexborHTMLParser = None
+    HAS_SELECTOLAX = False
 
 from meesho_tracker.config import load_selectors
 from meesho_tracker.models import ProductRecord, RejectedRecord
@@ -148,6 +153,8 @@ class MeeshoStoreParser:
         return valid_records, rejected_records
 
     def _parse_with_selectolax(self, html: str) -> List[Dict[str, Any]]:
+        if not HAS_SELECTOLAX or LexborHTMLParser is None:
+            return []
         items = []
         parser = LexborHTMLParser(html)
         card_sel = self.store_sel.get("product_card", "a[href*='/p/']")
@@ -305,8 +312,8 @@ class MeeshoStoreParser:
         price = 0.0
         mrp = 0.0
         disc = 0.0
-        rating = 4.1
-        reviews = 0
+        rating = None
+        reviews = None
 
         for line in lines:
             line_str = line.strip()

@@ -29,7 +29,7 @@ except Exception:
     summary_data_from_transaction_data = None
 
 
-DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spicenest.db")
+from hub_config import DB_PATH as DEFAULT_DB_PATH
 
 
 # -------------------------------------------------------------

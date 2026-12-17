@@ -15,21 +15,21 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 if current_dir not in sys.path:
     sys.path.insert(0, current_dir)
 
-from clv_analytics import seed_mock_transactions, analyze_customer_clv, DEFAULT_DB_PATH
+from clv_analytics import seed_mock_transactions, analyze_customer_clv
 
-def main():
+def main(sample_db):
     print("=" * 65)
     print("🌶️  Spice Nest Hub - Customer CLV & Segmentation Seeder")
     print("=" * 65)
-    print(f"Target Database: {DEFAULT_DB_PATH}")
+    print(f"Target Database: {sample_db}")
     
     num_customers = 75
     print(f"Generating mock transaction history for {num_customers} customers...")
-    records_count = seed_mock_transactions(db_path=DEFAULT_DB_PATH, num_customers=num_customers, clear_existing=True)
+    records_count = seed_mock_transactions(db_path=sample_db, num_customers=num_customers, clear_existing=True)
     print(f"✅ Successfully inserted {records_count} transactions across {num_customers} customers!")
     
     print("\nRunning RFM & CLV Analysis Pipeline...")
-    results = analyze_customer_clv(db_path=DEFAULT_DB_PATH)
+    results = analyze_customer_clv(db_path=sample_db)
     
     if "error" in results:
         print(f"⚠️ Notice: {results['error']}")
@@ -55,4 +55,7 @@ def main():
     print("=" * 65)
 
 if __name__ == "__main__":
-    main()
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        main(str(Path(folder) / "demo.db"))

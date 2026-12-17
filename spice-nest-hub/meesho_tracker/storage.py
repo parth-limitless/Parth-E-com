@@ -8,12 +8,13 @@ import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from hub_config import DB_PATH
 from typing import Any, Dict, List, Optional
 from meesho_tracker.models import ChangeRecord, ProductRecord, RejectedRecord, RunLogRecord, TrackerState
 
 
 class TrackerStorage:
-    def __init__(self, db_path: str = "spicenest.db"):
+    def __init__(self, db_path: str = DB_PATH):
         self.db_path = db_path
         self.init_db()
 
@@ -74,6 +75,7 @@ class TrackerStorage:
                     name TEXT NOT NULL,
                     price REAL NOT NULL,
                     mrp REAL,
+                    prev_price REAL,
                     supplier_name TEXT,
                     rating REAL,
                     review_count INTEGER,
@@ -261,7 +263,7 @@ class TrackerStorage:
                 """, (
                     r.product_id, r.name, r.price, r.mrp or r.price,
                     r.supplier or "Spice Nest Impex Private Limited",
-                    r.rating or 4.1, r.review_count or 100,
+                    r.rating, r.review_count,
                     1 if r.in_stock else 0, r.image_url or "", r.url
                 ))
             conn.commit()

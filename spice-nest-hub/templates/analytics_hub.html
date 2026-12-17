@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Advanced Analytics — Spice Nest Hub 2.0</title>
+  <style>
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#0b1120; color:#e2e8f0; }
+    header { background:#0f172a; border-bottom:1px solid #1f2937; padding:14px 24px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }
+    nav a { color:#cbd5e1; text-decoration:none; margin-right:14px; font-size:13px; font-weight:600; }
+    nav a.active, nav a:hover { color:#38bdf8; }
+    .wrap { max-width:1400px; margin:20px auto; padding:0 18px; display:grid; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); gap:16px; }
+    .card { background:#111827; border:1px solid #1f2937; border-radius:12px; padding:18px; }
+    h3 { margin:0 0 10px; font-size:15px; color:#f8fafc; }
+    table { width:100%; border-collapse:collapse; font-size:12px; }
+    th, td { padding:7px 8px; border-bottom:1px solid #1f2937; text-align:left; }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; background:#1e293b; color:#38bdf8; }
+    .btn { border:none; border-radius:6px; padding:6px 10px; font-size:12px; font-weight:700; cursor:pointer; background:#3b82f6; color:#fff; text-decoration:none; }
+  </style>
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
+</head>
+<body>
+  {% include "_compare_nav.html" %}
+  <header>
+    <strong style="font-size:16px;color:#f8fafc;">📊 Advanced Business Analytics (B2–B9)</strong>
+    <nav>
+      <a href="/decisions">Decisions</a>
+      <a href="/simulator">Simulator</a>
+      <a href="/analytics" class="active">Analytics</a>
+      <a href="/reports/ceo">CEO Report</a>
+    </nav>
+  </header>
+
+  <div class="wrap">
+    <!-- B9 Health Score -->
+    <div class="card">
+      <h3>🏥 Marketplace Health Score (B9)</h3>
+      {% for p in health_score.platforms %}
+      <div style="padding:10px;background:#0f172a;border-radius:8px;margin-bottom:8px;">
+        <b>{{ p.platform }}</b>:
+        {% if p.ranking_withheld %}
+          <span class="pill" style="color:#fbbf24;">Withheld (Coverage {{ p.coverage_pct }}% &lt; 60%)</span>
+        {% else %}
+          <span class="pill" style="color:#34d399;">{{ p.score }} / 100 (Coverage {{ p.coverage_pct }}%)</span>
+        {% endif %}
+        <div style="font-size:11px;color:#94a3b8;margin-top:4px;">{{ p.reason }}</div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <!-- B4 Forecast -->
+    <div class="card">
+      <h3>📅 Seasonal & Festival Forecast (B4)</h3>
+      <p style="font-size:13px;">Status: <b>{{ forecast.status }}</b> | Sample Days: <b>{{ forecast.sample_days }}</b></p>
+      {% if forecast.forecast_units is not none %}
+        <p style="font-size:13px;">30d Baseline: <b>{{ forecast.forecast_units }} units</b> | Backtest MAE: <b>{{ forecast.backtest_mae }}</b></p>
+        <p style="font-size:12px;color:#38bdf8;">{{ forecast.festival_scenario_label }} (+{{ forecast.festival_uplift_pct }}% -> {{ forecast.festival_scenario_units }} units)</p>
+      {% else %}
+        <p style="font-size:12px;color:#fbbf24;">{{ forecast.festival_scenario_label }}</p>
+      {% endif %}
+    </div>
+
+    <!-- B3 India Demand Heatmap -->
+    <div class="card">
+      <h3>🗺️ India Demand Heatmap (B3)</h3>
+      {% if heatmap.status == 'MISSING_DATA' %}
+        <p style="font-size:12px;color:#fbbf24;">{{ heatmap.next_step }}</p>
+      {% else %}
+        <table>
+          <thead><tr><th>State</th><th>City</th><th>Orders</th><th>Units</th><th>Revenue</th></tr></thead>
+          <tbody>
+            {% for r in heatmap.regions[:10] %}
+            <tr><td>{{ r.state }}</td><td>{{ r.city }}</td><td>{{ r.orders }}</td><td>{{ r.units }}</td><td>₹{{ r.revenue_inr }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% endif %}
+    </div>
+
+    <!-- B8 Suspicious Returns -->
+    <div class="card">
+      <h3>🔍 Suspicious Return Patterns (B8)</h3>
+      <p style="font-size:11px;color:#94a3b8;">{{ suspicious_returns.policy }}</p>
+      {% for f in suspicious_returns.flags %}
+        <div style="padding:8px;background:#0f172a;border-radius:6px;margin-bottom:6px;font-size:12px;">
+          <b style="color:#fbbf24;">{{ f.sku }}</b> ({{ f.platform }}): {{ f.signal }}
+        </div>
+      {% else %}
+        <p style="font-size:12px;color:#64748b;">No abnormal return patterns flagged.</p>
+      {% endfor %}
+    </div>
+
+    <!-- B7 Customer Churn -->
+    <div class="card">
+      <h3>🔁 Customer Churn Risk (B7)</h3>
+      {% if churn.status == 'MISSING_DATA' %}
+        <p style="font-size:12px;color:#fbbf24;">{{ churn.next_step }}</p>
+      {% else %}
+        <p style="font-size:13px;">Evaluated: <b>{{ churn.customers_evaluated }}</b> | At-Risk: <b style="color:#f87171;">{{ churn.at_risk_count }}</b></p>
+      {% endif %}
+    </div>
+
+    {% if actor.role == 'Admin' %}
+    <!-- CSV Import Templates -->
+    <div class="card">
+      <h3>📥 Missing Feed CSV Templates</h3>
+      <p style="font-size:12px;color:#94a3b8;">Download verified CSV templates for idempotent data imports:</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        {% for src in import_sources %}
+        <a href="/api/imports/template/{{ src }}" class="btn">⬇️ {{ src }}.csv</a>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</body>
+</html>

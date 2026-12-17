@@ -6,6 +6,7 @@ and price history analytics for buyer-side product monitoring.
 """
 
 import sqlite3
+from hub_config import DB_PATH
 import os
 import logging
 from datetime import datetime, timedelta, timezone
@@ -27,7 +28,7 @@ def get_now_ist_str() -> str:
     return get_now_ist().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def init_buyer_monitor_db(db_path: str = "spicenest.db"):
+def init_buyer_monitor_db(db_path: str = DB_PATH):
     """
     Initializes database tables required for 24-hour buyer price monitoring:
     1. meesho_monitored_products: Configured products, variants, and latest verified status.

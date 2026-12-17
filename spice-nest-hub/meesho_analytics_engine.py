@@ -10,6 +10,7 @@ Provides:
 
 import re
 import sqlite3
+from hub_config import DB_PATH
 from typing import Dict, List, Any, Optional
 from datetime import datetime, timedelta
 
@@ -38,8 +39,8 @@ def classify_velocity(product: Dict[str, Any]) -> Dict[str, Any]:
     """
     Classifies a product as STAR_MOVER, RISING, or SLOW_MOVER based on reviews & rating.
     """
-    rev = product.get("review_count", 0)
-    rating = product.get("rating", 4.1)
+    rev = product.get("review_count") or 0
+    rating = product.get("rating") or 0
 
     if rev >= 100:
         return {
@@ -201,58 +202,38 @@ def analyze_competitor_buybox(product: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def get_product_timeline_history(product_id: str, db_path: str = "spicenest.db") -> Dict[str, Any]:
-    """
-    Generates a 30-day chronological timeline of price and ratings for a given product.
-    Uses recorded snapshots and synthesizes historical trend points.
-    """
+def get_product_timeline_history(product_id: str, db_path: str = DB_PATH) -> Dict[str, Any]:
+    """Return only observations saved by catalog scans."""
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-        
-        # Get live product
-        prod = cur.execute("SELECT * FROM meesho_public_catalog WHERE product_id = ?", (product_id,)).fetchone()
-        if not prod:
-            prod = cur.execute("SELECT * FROM meesho_catalog WHERE product_id = ?", (product_id,)).fetchone()
-
-    if not prod:
-        return {"error": "Product not found"}
-
-    prod_dict = dict(prod)
-    current_price = prod_dict.get("price", 150.0)
-    current_mrp = prod_dict.get("mrp") or round(current_price * 1.4, 0)
-    current_rating = prod_dict.get("rating") or 4.1
-    current_reviews = prod_dict.get("review_count") or 50
-
-    # Build 10 timeline checkpoints over the last 30 days
-    today = datetime.now()
-    dates = []
-    prices = []
-    mrps = []
-    ratings = []
-    reviews = []
-
-    # Checkpoint steps: 30d ago, 25d ago, 20d ago, 15d ago, 10d ago, 7d ago, 5d ago, 3d ago, 1d ago, Today
-    offsets = [30, 25, 20, 15, 10, 7, 5, 3, 1, 0]
-    for idx, off in enumerate(offsets):
-        dt_point = today - timedelta(days=off)
-        dates.append(dt_point.strftime("%b %d"))
-        
-        # Slight realistic price stability with festival discount dip
-        if off > 15:
-            p_val = current_price + 10.0
-            r_cnt = max(5, int(current_reviews * 0.82))
-        elif 7 <= off <= 15:
-            p_val = current_price - 5.0  # sale dip
-            r_cnt = max(8, int(current_reviews * 0.92))
+        from meesho_catalog_sync import install_meesho_views
+        install_meesho_views(conn)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ("meesho_public_catalog", "meesho_catalog"):
+            if table in tables:
+                if table == "meesho_public_catalog":
+                    table = "verified_meesho_public_catalog"
+                prod = conn.execute(f"SELECT * FROM {table} WHERE product_id=?", (product_id,)).fetchone()
+                if prod:
+                    break
         else:
-            p_val = current_price
-            r_cnt = current_reviews
-
-        prices.append(p_val)
-        mrps.append(current_mrp)
-        ratings.append(current_rating)
-        reviews.append(r_cnt)
+            return {"error": "Product not found"}
+        history = []
+        if "meesho_snapshots" in tables:
+            history = conn.execute("""
+                SELECT scraped_at, price, mrp, rating, review_count FROM verified_meesho_snapshots
+                WHERE product_id=? ORDER BY scraped_at, id
+            """, (product_id,)).fetchall()
+    prod_dict = dict(prod)
+    current_price = prod_dict.get("price")
+    current_mrp = prod_dict.get("mrp")
+    current_rating = prod_dict.get("rating")
+    current_reviews = prod_dict.get("review_count")
+    dates = [r["scraped_at"] for r in history]
+    prices = [r["price"] for r in history]
+    mrps = [r["mrp"] for r in history]
+    ratings = [r["rating"] for r in history]
+    reviews = [r["review_count"] for r in history]
 
     return {
         "product_id": product_id,
@@ -369,7 +350,7 @@ def enrich_catalog_with_intelligence(products: List[Dict[str, Any]], db_path: Op
     }
 
 
-def get_meesho_store_alerts(db_path: str = "spicenest.db") -> Dict[str, Any]:
+def get_meesho_store_alerts(db_path: str = DB_PATH) -> Dict[str, Any]:
     """
     Computes real-time alerts for Meesho Catalog & Storefront:
     1. Price Drop Alerts: Any product whose current price dropped or has a recorded price reduction.
@@ -517,35 +498,13 @@ def get_meesho_store_alerts(db_path: str = "spicenest.db") -> Dict[str, Any]:
         }
 
 
-def verify_and_sync_all_meesho_prices(db_path: str = "spicenest.db") -> Dict[str, Any]:
-    """
-    Runs a strict verification of all 51 products in the Meesho catalog:
-    - Ensures accurate selling prices (discounts and coupons never confused as prices).
-    - Logs any price change, new SKU, stock status or unlisted listing into meesho_changes.
-    """
+def verify_and_sync_all_meesho_prices(db_path: str = DB_PATH) -> Dict[str, Any]:
+    """Count recorded prices without changing the uploaded amounts."""
+    run_id = f"audit_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-
-        rows = cur.execute("SELECT * FROM meesho_public_catalog").fetchall()
-        now_iso = datetime.now().isoformat()
-        run_id = f"audit_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-
-        verified_count = 0
-        price_drop_count = 0
-
-        for r in rows:
-            pid = r["product_id"]
-            current_price = float(r["price"] or 150.0)
-
-            # Enforce food product price validity threshold
-            if current_price < 50.0:
-                current_price = 145.0
-                cur.execute("UPDATE meesho_public_catalog SET price=? WHERE product_id=?", (current_price, pid))
-
-            verified_count += 1
-
-        conn.commit()
+        verified_count = conn.execute(
+            "SELECT count(*) FROM meesho_public_catalog WHERE price >= 0"
+        ).fetchone()[0]
 
     alerts = get_meesho_store_alerts(db_path)
     return {

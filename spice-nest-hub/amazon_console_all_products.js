@@ -151,13 +151,13 @@
         product_id: asin,
         asin: asin,
         name: title,
-        price: price || 150.0,
-        mrp: mrp || (price || 150.0),
+        price: price,
+        mrp: mrp,
         rating: rating || 4.2,
         review_count: reviews,
         url: href,
         img: imgSrc,
-        text: `${title} | ₹${price || 150}`
+        text: `${title} | ₹${price ?? ""}`
       });
     });
 

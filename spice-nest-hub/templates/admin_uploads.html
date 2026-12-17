@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Spice Nest Hub — Admin Control Center</title>
+  <link rel="stylesheet" href="/static/css/spicenest-pro.css">
+  <style>
+    :root { --bg:#0a0f1d; --card:#111827; --border:#1f2937; --text:#f8fafc; --muted:#94a3b8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+    header { background:#0f172a; border-bottom:1px solid var(--border); padding:14px 24px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }
+    .wrap { max-width:1200px; margin:26px auto; padding:0 18px; }
+    .lock-card { max-width:380px; margin:80px auto; background:var(--card); border:1px solid #334155; border-radius:14px; padding:26px; text-align:center; }
+    .lock-card input { width:100%; padding:11px; border-radius:8px; border:1px solid #334155; background:#0f172a; color:#fff; font-size:16px; text-align:center; letter-spacing:4px; margin:14px 0; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:20px; display:flex; flex-direction:column; gap:10px; }
+    .card h3 { margin:0; font-size:16px; }
+    .card p { margin:0; font-size:12px; color:var(--muted); }
+    .btn { border:none; border-radius:8px; padding:10px 14px; font-weight:700; font-size:13px; cursor:pointer; color:#fff; }
+    .status { font-size:12px; color:#38bdf8; min-height:18px; }
+  </style>
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
+</head>
+<body>
+  {% include "_compare_nav.html" %}
+  <header>
+    <strong style="font-size:17px;">🔐 Spice Nest — Admin Upload Center</strong>
+  </header>
+
+  {% if not is_admin %}
+  <div class="lock-card">
+    <h2 style="margin:0 0 6px;">Admin Access Only</h2>
+    <p style="margin:0;font-size:12px;color:#94a3b8;">Enter Admin PIN to upload daily files &amp; edit Clean SKUs.</p>
+    {% if error %}<div style="margin-top:10px;color:#f87171;font-size:12px;">{{ error }}</div>{% endif %}
+    <form method="post">
+      <input type="password" name="pin" placeholder="••••" autofocus required>
+      <button type="submit" class="btn" style="width:100%;background:#10b981;">Unlock Admin Center</button>
+    </form>
+  </div>
+  {% else %}
+  <div class="wrap">
+    <div style="margin-bottom:18px;padding:12px 16px;background:#0f172a;border:1px solid #10b98155;border-radius:10px;font-size:13px;color:#34d399;">
+      ✅ <b>Admin Mode Active:</b> Upload daily marketplace files below and open any dashboard with full editing access. Click <b>🔒 Lock (Employee Mode)</b> when finished to restore read-only protection.
+    </div>
+
+    <div style="margin-bottom:20px;display:flex;gap:10px;flex-wrap:wrap;">
+      <a href="/" class="btn" style="background:#0284c7;text-decoration:none;">⚖️ 3-Platform Compare</a>
+      <a href="/flipkart-seller" class="btn" style="background:#2874f0;text-decoration:none;">🛍️ Flipkart Dashboard</a>
+      <a href="/meesho-catalog" class="btn" style="background:#e11d48;text-decoration:none;">🌸 Meesho Dashboard</a>
+      <a href="/amazon-seller" class="btn" style="background:#f59e0b;color:#0f172a;text-decoration:none;">🟠 Amazon Dashboard</a>
+      <a href="/price-hub" class="btn" style="background:#1e293b;border:1px solid #334155;text-decoration:none;">🏠 Price Monitor</a>
+      <a href="/clv" class="btn" style="background:#7c3aed;text-decoration:none;">📈 Customer CLV</a>
+      <a href="/monitor" class="btn" style="background:#0ea5e9;text-decoration:none;">🤖 Bot Monitor</a>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Flipkart storefront JSON</h3>
+        <input type="file" accept=".json" onchange="doUpload('/api/flipkart/upload-json', this, 'stFkJson')">
+        <div class="status" id="stFkJson"></div>
+      </div>
+      <!-- 1. Flipkart Seller Excel -->
+      <div class="card" style="border-top:3px solid #2874f0;">
+        <h3>🛍️ 1. Flipkart Seller Excel</h3>
+        <p>Daily Flipkart listings (.xls / .xlsx) — Product Title, Seller SKU Id, MRP, Selling Price &amp; Bank Settlement.</p>
+        <input type="file" id="upFkSeller" accept=".xls,.xlsx" style="display:none" onchange="doUpload('/api/flipkart/upload-seller-xls', this, 'stFkSeller')">
+        <button class="btn" style="background:#2874f0;" onclick="document.getElementById('upFkSeller').click()">📤 Upload Flipkart Seller Excel</button>
+        <div class="status" id="stFkSeller"></div>
+      </div>
+
+      <!-- 2. Flipkart Discount / Settlement Excel -->
+      <div class="card" style="border-top:3px solid #f59e0b;">
+        <h3>🏷️ 2. Flipkart Discount / Settlement Excel</h3>
+        <p>Settlement Schedule (.xls / .xlsx) — Listing ID, SKU ID, New Final Price &amp; New Settlement.</p>
+        <input type="file" id="upFkPromo" accept=".xls,.xlsx" style="display:none" onchange="doUpload('/api/flipkart/upload-promo-xls', this, 'stFkPromo')">
+        <button class="btn" style="background:#f59e0b;color:#0f172a;" onclick="document.getElementById('upFkPromo').click()">🏷️ Upload Flipkart Discount Excel</button>
+        <div class="status" id="stFkPromo"></div>
+      </div>
+
+      <!-- 3. Meesho Console JSON -->
+      <div class="card" style="border-top:3px solid #ec4899;">
+        <h3>🌸 3. Meesho Console JSON</h3>
+        <p>Daily Meesho store scraper output (.json) — auto-updates active catalog, price diff &amp; Clean SKUs.</p>
+        <label><input type="checkbox" id="completeSnapshot"> Full store snapshot — archive omitted products</label>
+        <input type="file" id="upMeesho" accept=".json" style="display:none" onchange="doUpload('/api/meesho/upload-json', this, 'stMeesho')">
+        <button class="btn" style="background:#e11d48;" onclick="document.getElementById('upMeesho').click()">📤 Upload Meesho JSON</button>
+        <div class="status" id="stMeesho"></div>
+      </div>
+
+      <!-- 4. Amazon Inventory Report -->
+      <div class="card" style="border-top:3px solid #10b981;">
+        <h3>🟠 4. Amazon Inventory Report</h3>
+        <p>Amazon Seller Central Inventory Report (.txt / .tsv / .csv) — SKU, ASIN, Price, Business Price &amp; Quantity.</p>
+        <input type="file" id="upAzInv" accept=".txt,.tsv,.csv" style="display:none" onchange="doUpload('/api/amazon/upload-inventory-txt', this, 'stAzInv')">
+        <button class="btn" style="background:#10b981;" onclick="document.getElementById('upAzInv').click()">📤 Upload Amazon Inventory (.txt)</button>
+        <div class="status" id="stAzInv"></div>
+      </div>
+
+      <!-- 5. Amazon Storefront JSON -->
+      <div class="card" style="border-top:3px solid #f97316;">
+        <h3>🟠 5. Amazon Storefront JSON</h3>
+        <p>Optional Amazon storefront JSON scraper file (.json) for product images &amp; catalog history.</p>
+        <input type="file" id="upAzJson" accept=".json" style="display:none" onchange="doUpload('/api/amazon/upload-json', this, 'stAzJson')">
+        <button class="btn" style="background:#f97316;" onclick="document.getElementById('upAzJson').click()">📤 Upload Amazon JSON</button>
+        <div class="status" id="stAzJson"></div>
+      </div>
+      <div class="card" id="jiomart-upload" style="border-top:3px solid #22d3ee;">
+        <h3>JioMart Catalog JSON</h3>
+        <p>Upload the JioMart catalog file to add or update listings by product ID.</p>
+        <input type="file" id="upJioMart" accept=".json,application/json" hidden onchange="doUpload('/api/jiomart/upload-json', this, 'stJioMart')">
+        <button type="button" class="btn" onclick="document.getElementById('upJioMart').click()">Upload JioMart JSON</button>
+        <a href="/jiomart-catalog">Open JioMart catalog</a>
+        <div class="status" id="stJioMart" role="status"></div>
+        <ul id="jiomartValidationIssues" aria-label="JioMart upload validation issues" hidden></ul>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    async function doUpload(url, input, statusId) {
+      if (!input.files || !input.files[0]) return;
+      const st = document.getElementById(statusId);
+      st.style.color = '#fbbf24';
+      st.textContent = '⏳ Uploading & processing...';
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      if (input.id === 'upMeesho' && document.getElementById('completeSnapshot').checked) {
+        document.getElementById('completeSnapshot').checked = false;
+        if (!confirm('Archive every Meesho product missing from this file?')) {
+          input.value = '';
+          st.textContent = 'Cancelled';
+          return;
+        }
+        fd.append('complete_snapshot', 'true');
+      }
+      const issues = input.id === 'upJioMart' ? document.getElementById('jiomartValidationIssues') : null;
+      if (issues) {
+        issues.replaceChildren();
+        issues.hidden = true;
+      }
+      const options = { method: 'POST', body: fd, headers: {Accept: 'application/json'} };
+      try {
+        if (issues) {
+          st.textContent = 'Checking JioMart JSON…';
+          const validation = await fetch(url + '?validate=1', options);
+          const report = await validation.json();
+          if (!validation.ok || report.status !== 'SUCCESS') {
+            st.style.color = '#f87171';
+            st.textContent = report.message || 'Invalid JioMart JSON';
+            for (const entry of report.issues || []) {
+              const line = document.createElement('li');
+              const name = entry.name ? ' · ' + entry.name : '';
+              const fields = entry.fields.length ? ' · ' + entry.fields.join(', ') : '';
+              line.textContent = 'Row ' + entry.row + name + ' · ' + entry.message + fields;
+              issues.append(line);
+            }
+            issues.hidden = !issues.children.length;
+            return;
+          }
+          st.textContent = 'Validated ' + report.total_items + ' products. Uploading…';
+        }
+        const res = await fetch(url, { method: 'POST', body: fd, headers: {Accept: 'application/json'} });
+        const data = await res.json();
+        if (data.status === 'SUCCESS' || data.ok) {
+          st.style.color = '#34d399';
+          if (input.id === 'upJioMart') {
+            const {added, updated, pending_mapping} = data.sku_summary;
+            st.textContent = added + " added · " + updated + " updated · " + pending_mapping + " need a Clean SKU";
+            input.value = "";
+            return;
+          }
+          st.textContent = '✅ Success: ' + JSON.stringify(data.sku_summary || { saved: data.saved ?? data.total_items, matched: data.matched, total: data.total });
+        } else {
+          st.style.color = '#f87171';
+          st.textContent = '❌ Error: ' + (data.message || data.error || 'Failed');
+        }
+      } catch (e) {
+        st.style.color = '#f87171';
+        st.textContent = '❌ Failed: ' + e.message;
+      } finally {
+        input.value = '';
+      }
+    }
+  </script>
+  {% endif %}
+</body>
+</html>

@@ -26,6 +26,13 @@ import time
 from datetime import datetime
 from typing import Dict, Optional
 
+_this_dir = os.path.dirname(os.path.abspath(__file__))
+if _this_dir not in sys.path:
+    sys.path.insert(0, _this_dir)
+_inner = os.path.join(_this_dir, "spice-nest-hub")
+if os.path.isdir(_inner) and _inner not in sys.path:
+    sys.path.insert(0, _inner)
+
 from meesho_tracker.playwright_engine import (
     ChallengeDetector,
     IdempotencyGuard,
@@ -39,7 +46,7 @@ from meesho_tracker.playwright_engine import (
 logger = logging.getLogger("meesho_watchdog")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-DB_PATH = "spicenest.db"
+from hub_config import DB_PATH
 BRAND_QUERY = "Spice Nest Impex Private Limited"
 STORE_URL = "https://www.meesho.com/SpiceNestImpexPrivatelimited?ms=2"
 
@@ -48,6 +55,8 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
 
 def init_meesho_db():
+    from meesho_tracker.storage import TrackerStorage
+    TrackerStorage(DB_PATH)
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS meesho_changes (
@@ -230,24 +239,8 @@ def fetch_storefront_snapshot(target_url: Optional[str] = None) -> Optional[Dict
 def diff_and_sync_catalog(current_snapshot: Optional[dict]):
     """Compares current storefront snapshot against the database to identify additions & deactivations."""
     if not current_snapshot or len(current_snapshot) == 0:
-        logger.info("[Watchdog] Live scrape returned 0 items (rate-limited/hydration delay). Using verified Spice Nest 51 store catalog...")
-        import meesho_catalog_sync
-        verified_items = meesho_catalog_sync.generate_spice_nest_store_catalog()
-        current_snapshot = {
-            item["product_id"]: {
-                "product_id": item["product_id"],
-                "title": item["name"],
-                "price": item["price"],
-                "mrp": item.get("mrp", item["price"]),
-                "rating": item.get("rating", 4.1),
-                "review_count": item.get("review_count", 100),
-                "in_stock": item.get("in_stock", True),
-                "supplier": item.get("supplier_name", BRAND_QUERY),
-                "product_url": item["product_url"],
-                "image_url": item.get("image_url", "")
-            }
-            for item in verified_items
-        }
+        logger.warning("No storefront data. Saved catalog unchanged.")
+        return
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -314,15 +307,10 @@ def diff_and_sync_catalog(current_snapshot: Optional[dict]):
                 pid, prod.get("title", "Spice Nest Product"), prod.get("price", 0.0),
                 prod.get("mrp") or prod.get("price", 0.0),
                 prod.get("supplier", BRAND_QUERY),
-                prod.get("rating", 4.1), prod.get("review_count", 100),
+                prod.get("rating"), prod.get("review_count"),
                 1 if prod.get("in_stock", True) else 0,
                 prod.get("image_url", ""), prod.get("product_url", "")
             ))
-
-        # 2. Preserve any existing active Spice Nest products
-        for pid, known in known_products.items():
-            if known["status"] == "ACTIVE" and pid not in current_snapshot:
-                current_snapshot[pid] = known
 
         # 3. Detect genuinely DEACTIVATED LISTINGS (Only if explicitly confirmed deactivated)
         # We do not deactivate unless confirmed
@@ -348,7 +336,7 @@ def diff_and_sync_catalog(current_snapshot: Optional[dict]):
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, 'scheduled', ?)
             """, (
                 pid, prod.get("title", "Spice Nest Product"), prod.get("product_url", ""),
-                price_val, mrp_val, disc_pct, prod.get("rating", 4.1), prod.get("review_count", 100),
+                price_val, mrp_val, disc_pct, prod.get("rating"), prod.get("review_count"),
                 prod.get("image_url", ""), 1 if prod.get("in_stock", True) else 0,
                 pid, prod.get("supplier", BRAND_QUERY), prod.get("category_path", "Food & Spices"),
                 prod.get("description", ""), run_id, now_str
@@ -376,12 +364,6 @@ def diff_and_sync_catalog(current_snapshot: Optional[dict]):
     except Exception as ex:
         logger.debug(f"Excel export note: {ex}")
 
-    # Sync database copy to project root
-    try:
-        import shutil
-        shutil.copy2("spicenest.db", "../spicenest.db")
-    except Exception:
-        pass
 
 
 def run_watchdog_cycle():

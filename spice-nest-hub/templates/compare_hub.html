@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Spice Nest Hub — Cross-Platform SKU Pricing Comparison</title>
+  {% if snapshot_time %}
+  <style>{{ snapshot_css|safe }}</style>
+  {% else %}
+  <link rel="stylesheet" href="/static/css/spicenest-pro.css">
+  {% endif %}
+  {% if not snapshot_time %}<link rel="stylesheet" href="/static/css/hub-nav.css">{% endif %}
+  <style>{% include "_compare.css" %}</style>
+</head>
+<body class="compare">
+  {# Display precision only. Raw data-spread values continue to drive the filters. #}
+  {% macro money(value) -%}
+    {%- if value is none -%}—
+    {%- else -%}
+      {%- set amount = "{:,.2f}".format(value) -%}
+      ₹{{ amount[:-3] if amount.endswith('.00') else amount }}
+    {%- endif -%}
+  {%- endmacro %}
+  {% macro icon(name) -%}
+    <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#ico-{{ name }}"/></svg>
+  {%- endmacro %}
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="ico-search"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+      <symbol id="ico-refresh"><path d="M21 5v6h-6M3 19v-6h6M4 8a9 9 0 0 1 17 3M3 13a9 9 0 0 0 17 3"/></symbol>
+      <symbol id="ico-layers"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+      <symbol id="ico-users"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2q0-5 7-5t7 5v2M16 3a4 4 0 0 1 0 8m3 4q3 1 3 6"/></symbol>
+      <symbol id="ico-card"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 10h20"/></symbol>
+      <symbol id="ico-tag"><path d="M3 3h9l10 10-9 9L3 12z"/><circle cx="8" cy="8" r="1"/></symbol>
+      <symbol id="ico-box"><path d="m2 7 10-5 10 5v10l-10 5-10-5zM2 7l10 5 10-5M12 12v10M7 4.5l10 5"/></symbol>
+      <symbol id="ico-open"><path d="M14 3h7v7M21 3 11 13M10 5H5Q3 5 3 7v12q0 2 2 2h12q2 0 2-2v-5"/></symbol>
+      <symbol id="ico-history"><path d="m2 18 7-7 4 4 9-10m-7 0h7v7"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="masthead">
+    <div class="identity">
+      <svg width="38" height="44" viewBox="0 0 44 50" aria-hidden="true">
+        <defs>
+          <linearGradient id="fire" x2="0" y2="1"><stop stop-color="#ffce56"/><stop offset="1" stop-color="#f44235"/></linearGradient>
+          <linearGradient id="pepper" x2=".4" y2="1"><stop stop-color="#ff583a"/><stop offset="1" stop-color="#b71e31"/></linearGradient>
+        </defs>
+        <path fill="url(#fire)" d="M14 39C0 33 3 21 8 14q0 8 4 9C8 12 21 13 17 1q14 8 8 21 5-3 6-9 7 12-7 19 1-6-4-11 0 6-4 9-3 3-2 9"/>
+        <path fill="#57ae61" d="M29 27q9-3 10-12 5 4-2 11l4 6-7-1-6 3z"/>
+        <path fill="url(#pepper)" d="M2 40q14 5 24-10c7-9 16 0 9 8Q20 55 2 40"/>
+        <path fill="none" stroke="#ffab69" stroke-width="1.6" stroke-linecap="round" d="M17 41q7-2 12-10"/>
+      </svg>
+      <div><strong>Spice Nest</strong>Seller Hub</div>
+    </div>
+    <div class="page-title">
+      <h1>Cross-Platform SKU Comparison</h1>
+      <div>Pricing, settlement &amp; inventory comparison across Flipkart, Meesho, Amazon, and JioMart</div>
+    </div>
+    {% if snapshot_time %}
+      <span class="mode">Snapshot {{ snapshot_time }}</span>
+    {% else %}
+      <button type="button" class="quick-search" aria-label="Focus SKU search" onclick="document.getElementById('skuSearch').focus()">{{ icon('search') }}</button>
+      <div class="profile"><span>SN</span><div><strong>Spice Nest</strong>{{ 'Admin' if is_admin else 'Employee' }}</div></div>
+    {% endif %}
+  </header>
+  {% if snapshot_time %}<!-- public-snapshot-nav -->{% else %}{% include "_compare_nav.html" %}{% endif %}
+
+  <main class="wrap">
+    <div class="kpis">
+      <div class="kpi"><div class="l">Total Clean SKUs {{ icon('box') }}</div><div class="v">{{ summary.total_clean_skus }}</div></div>
+      <div class="kpi green"><div class="l">On All 4 Platforms {{ icon('layers') }}</div><div class="v">{{ summary.all_four }} <span class="coverage">4/4</span></div></div>
+      <div class="kpi cyan"><div class="l">On 3 Platforms {{ icon('layers') }}</div><div class="v">{{ summary.all_three }} </div></div>
+      <div class="kpi cyan"><div class="l">On 2 Platforms {{ icon('users') }}</div><div class="v">{{ summary.two_platforms }}</div></div>
+      <div class="kpi amber"><div class="l">On 1 Platform Only {{ icon('card') }}</div><div class="v">{{ summary.one_platform }}</div></div>
+      {% for name, color, count in [('Flipkart','fk',summary.flipkart_listings), ('Meesho','ms',summary.meesho_listings), ('Amazon','az',summary.amazon_listings), ('JioMart','jm',summary.jiomart_listings)] %}
+      <button type="button" class="kpi {{ color }}" onclick="togglePlatformDetail('{{ name|lower }}')" title="Click to view {{ name }} breakdown" aria-controls="platformDetailPanel">
+        <span class="l">{{ name }} SKUs <span class="market">{{ name }}</span></span>
+        <span class="v">{{ count }}<svg class="icon expand" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg></span>
+      </button>
+      {% endfor %}
+    </div>
+    <div id="platformDetailPanel" style="display:none"></div>
+
+    <div class="search-box">
+      <label class="search">{{ icon('search') }}
+        <input type="text" id="skuSearch" list="cleanSkuList" aria-label="Search Clean SKU" placeholder="Search or select a Clean SKU (e.g. Garlic Pickle - 200g, Apricot Jam - 370g)..." oninput="filterCompare()">
+      </label>
+      <datalist id="cleanSkuList">
+        {% for r in rows %}<option value="{{ r.clean_sku }}">{% endfor %}
+      </datalist>
+      <select id="platFilter" aria-label="Filter by coverage or price gap" onchange="filterCompare()">
+        <option value="all">All Clean SKUs</option>
+        <option value="4">On All 4 Platforms</option>
+        <option value="3">On 3 Platforms</option>
+        <option value="missing">Missing on a Platform (&lt;4)</option>
+        <option value="gap20">Price Gap &gt; ₹20</option>
+      </select>
+      <select id="marketFilter" aria-label="Filter by platform" onchange="filterCompare()">
+        <option value="">Platform: All</option>
+        <option value="flipkart">Flipkart</option>
+        <option value="meesho">Meesho</option>
+        <option value="amazon">Amazon</option>
+        <option value="jiomart">JioMart</option>
+      </select>
+      {% if not snapshot_time %}
+      <button type="button" class="refresh" onclick="location.reload()" title="Reload saved comparison data">Refresh Data {{ icon('refresh') }}</button>
+      {% endif %}
+    </div>
+    <div id="spotlight" class="spotlight"></div>
+
+    {% macro price_history(item, previous) %}
+      {% if item.history or previous is not none %}
+      <details onclick="event.stopPropagation()">
+        <summary>Price history {{ icon('history') }}</summary>
+        {% if previous is not none %}<div>Previous {{ money(previous) }}</div>{% endif %}
+        {% for day, price in item.history %}<div>{{ day }} · {{ money(price) }}</div>{% endfor %}
+      </details>
+      {% endif %}
+    {% endmacro %}
+    {% macro listing_links(item, previous, url, label='Open') %}
+      <div class="listing-links">
+        {{ price_history(item, previous) }}
+        {% if url %}<a href="{{ url }}" target="_blank" rel="noopener" onclick="event.stopPropagation()">{{ label }} {{ icon('open') }}</a>{% endif %}
+      </div>
+    {% endmacro %}
+    {% macro listing_count(items, platform) %}
+      {% if items|length > 1 %}<span class="listing-count" title="{{ platform }}">{{ items|length }} Listings</span>{% endif %}
+    {% endmacro %}
+
+    <div class="table-wrap" tabindex="0" aria-label="Price comparison">
+      <table>
+        <colgroup><col class="sku-col"><col class="fk-col"><col class="ms-col"><col class="az-col"><col class="jm-col"><col></colgroup>
+        <thead>
+          <tr>
+            <th scope="col">Clean SKU</th>
+            <th scope="col" class="fk"><span class="mark">f</span> Flipkart (Sell / Settlement / Discount)</th>
+            <th scope="col" class="ms"><span class="mark">m</span> Meesho (Price)</th>
+            <th scope="col" class="az"><span class="mark">a</span> Amazon (Price / Qty)</th>
+            <th scope="col" class="jm"><span class="mark">j</span> JioMart (Price / Stock)</th>
+            <th scope="col">{{ icon('tag') }} Best / Spread</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in rows %}
+          <tr class="cmp-row"
+              data-sku="{{ r.clean_sku|lower }}"
+              data-count="{{ r.platforms_count }}"
+              data-spread="{{ r.spread }}"
+              data-markets="{{ 'flipkart' if r.flipkart }} {{ 'meesho' if r.meesho }} {{ 'amazon' if r.amazon }} {{ 'jiomart' if r.jiomart }}"
+              data-name="{{ r.clean_sku }}" onclick="showSpotlight(this.dataset.name)">
+            <td>
+              <div class="sku">
+                <span class="product-icon">{{ icon('box') }}</span>
+                <div>
+                  <button class="sku-name" type="button">{{ r.clean_sku }}</button>
+                  <span class="coverage level-{{ r.platforms_count }}">{{ r.platforms_count }}/4 Platforms</span>
+                </div>
+              </div>
+            </td>
+            <td class="fk">
+              {{ listing_count(r.flipkart, 'Flipkart') }}
+              {% for fk in r.flipkart %}
+              <div class="sub-item">
+                <div class="price">{{ money(fk.selling_price) }}</div>
+                <div>Settlement: {{ money(fk.bank_settlement) }}</div>
+                <div>MRP: {{ money(fk.mrp) }}</div>
+                {% if fk.new_final_price is not none %}
+                  <div class="promo"><span>Final: {{ money(fk.new_final_price) }}</span> Settlement: {{ money(fk.new_settlement) }}</div>
+                {% endif %}
+                {{ listing_links(fk, fk.prev_selling_price, fk.flipkart_url) }}
+                <div class="meta">{{ fk.seller_sku_id }}</div>
+                <div class="meta">{{ fk.product_title or '' }}</div>
+              </div>
+              {% else %}<span class="absent">Not Listed</span>{% endfor %}
+            </td>
+            <td class="ms">
+              {{ listing_count(r.meesho, 'Meesho') }}
+              {% for ms in r.meesho %}
+              <div class="sub-item">
+                <div class="price">{{ money(ms.price) }}</div>
+                <div>MRP: {{ money(ms.mrp) }}</div>
+                {{ listing_links(ms, ms.prev_price, ms.product_url) }}
+                <div class="meta">{{ ms.product_id }}</div>
+                <div class="meta">{{ ms.name or '' }}</div>
+              </div>
+              {% else %}<span class="absent">Not Listed</span>{% endfor %}
+            </td>
+            <td class="az">
+              {{ listing_count(r.amazon, 'Amazon') }}
+              {% for az in r.amazon %}
+              <div class="sub-item">
+                <div class="price-line"><span class="price">{{ money(az.price) }}</span> <span>• Qty: <b>{{ az.quantity if az.quantity is not none else '—' }}</b></span></div>
+                {% if az.business_price is not none %}<div>Business {{ money(az.business_price) }}</div>{% endif %}
+                <div class="meta">{{ az.sku }}</div>
+                {{ listing_links(az, az.prev_price, 'https://www.amazon.in/dp/' ~ az.asin, az.asin) }}
+              </div>
+              {% else %}<span class="absent">Not Listed</span>{% endfor %}
+            </td>
+            <td class="jm">
+              {{ listing_count(r.jiomart, 'JioMart') }}
+              {% for jm in r.jiomart %}
+              <div class="sub-item">
+                <div class="price">{{ money(jm.price) }}</div>
+                <div>MRP: {{ money(jm.mrp) }}</div>
+                <div>Stock: {{ '—' if jm.in_stock is none else ('In stock' if jm.in_stock else 'Out of stock') }}</div>
+                {{ listing_links(jm, none, jm.product_url) }}
+                <div class="meta">{{ jm.product_id }} · {{ jm.name }}</div>
+              </div>
+              {% else %}<span class="absent">Not Listed</span>{% endfor %}
+            </td>
+            <td class="best">
+              {% if r.lowest_platform %}
+                <span class="lowest">Lowest: {{ r.lowest_platform }} {{ money(r.lowest_price) }}</span>
+              {% endif %}
+              {% if r.spread > 0 %}
+                <div class="spread">Spread / Gap: <b>{{ money(r.spread) }}</b></div>
+              {% else %}<div class="absent">—</div>{% endif %}
+            </td>
+          </tr>
+          {% else %}<tr><td colspan="6">No verified data available</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <div id="noMatches" hidden>No matching SKUs. Try another search or filter.</div>
+    </div>
+  </main>
+
+  <script>
+    const ALL_ROWS = Array.from(document.querySelectorAll('.cmp-row'));
+    const SUMMARY = {{ summary|tojson }};
+    let activePlatformDetail = null;
+    function togglePlatformDetail(plat) {
+      const panel = document.getElementById('platformDetailPanel');
+      if (!panel) return;
+      if (activePlatformDetail === plat) {
+        activePlatformDetail = null;
+        panel.style.display = 'none';
+        return;
+      }
+      activePlatformDetail = plat;
+      const cfg = {
+        flipkart: {
+          title: '🛍️ Flipkart Breakdown',
+          color: '#3b82f6',
+          {% if not snapshot_time %}href: '/flipkart-seller',{% endif %}
+          linkText: 'Open Flipkart Dashboard ↗',
+          stats: [
+            ['Total Listings', SUMMARY.flipkart_listings, '#60a5fa'],
+            ['Discounted', SUMMARY.flipkart_discounted, '#fbbf24'],
+            ['Regular', SUMMARY.flipkart_regular, '#e2e8f0'],
+            ['Unique Clean SKUs', SUMMARY.flipkart_skus, '#34d399'],
+          ],
+        },
+        meesho: {
+          title: '🌸 Meesho Breakdown',
+          color: '#ec4899',
+          {% if not snapshot_time %}href: '/meesho-catalog',{% endif %}
+          linkText: 'Open Meesho Dashboard ↗',
+          stats: [
+            ['Active Listings', SUMMARY.meesho_listings, '#f472b6'],
+            ['Unique Clean SKUs', SUMMARY.meesho_skus, '#34d399'],
+          ],
+        },
+        amazon: {
+          title: '🟠 Amazon Breakdown',
+          color: '#f59e0b',
+          {% if not snapshot_time %}href: '/amazon-seller',{% endif %}
+          linkText: 'Open Amazon Dashboard ↗',
+          stats: [
+            ['Total Listings', SUMMARY.amazon_listings, '#fbbf24'],
+            ['In Stock', SUMMARY.amazon_in_stock, '#34d399'],
+            ['Out of Stock', SUMMARY.amazon_out_of_stock, '#f87171'],
+            ['Unique Clean SKUs', SUMMARY.amazon_skus, '#38bdf8'],
+          ],
+        },
+        jiomart: {
+          title: 'JioMart Breakdown',
+          color: '#22d3ee',
+          {% if not snapshot_time %}href: '/jiomart-catalog',{% endif %}
+          linkText: 'Open JioMart Catalog ↗',
+          stats: [
+            ['Mapped Listings', SUMMARY.jiomart_listings, '#67e8f9'],
+            ['Unique Clean SKUs', SUMMARY.jiomart_skus, '#38bdf8'],
+          ],
+        },
+      }[plat];
+      panel.style.borderLeft = `4px solid ${cfg.color}`;
+      panel.innerHTML = `
+        <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
+          <strong style="font-size:14px;color:#f8fafc;">${cfg.title}</strong>
+          ${cfg.stats.map(([lbl, val, col]) => `<span style="font-size:13px;color:#cbd5e1;">${lbl}: <b style="color:${col};font-size:14px;">${val}</b></span>`).join('')}
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;">
+          {% if not snapshot_time %}<a href="${cfg.href}" style="color:#38bdf8;font-size:13px;font-weight:600;text-decoration:none;">${cfg.linkText}</a>{% endif %}
+          <button type="button" onclick="togglePlatformDetail('${plat}')" style="background:transparent;border:1px solid #334155;color:#94a3b8;padding:3px 9px;cursor:pointer;font-size:12px;">✕</button>
+        </div>`;
+      panel.style.display = 'flex';
+    }
+    function normPart(s) { return (s || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+    function comboKey(s) { return (s || '').split('+').map(normPart).filter(Boolean).sort().join('+'); }
+    function matchesSearch(skuText, query) {
+      if (!query) return true;
+      const qParts = query.split('+').map(s => s.trim()).filter(Boolean);
+      const sParts = skuText.split('+').map(s => s.trim()).filter(Boolean);
+      // If user typed a combo with "+", match exact part count in any order (A+B matches B+A, not A+B+C)
+      if (qParts.length > 1) {
+        if (sParts.length !== qParts.length) return false;
+        const used = new Set();
+        return qParts.every(qp => {
+          const qn = normPart(qp);
+          const idx = sParts.findIndex((sp, i) => !used.has(i) && normPart(sp).includes(qn));
+          if (idx === -1) return false;
+          used.add(idx);
+          return true;
+        });
+      }
+      // Single-term search: space-insensitive match; if query has no "+", prefer matching tokens cleanly
+      const qTokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+      const sCompact = normPart(skuText);
+      return qTokens.every(t => sCompact.includes(normPart(t)));
+    }
+    function filterCompare() {
+      const q = (document.getElementById('skuSearch').value || '').trim();
+      const pf = document.getElementById('platFilter').value;
+      const market = document.getElementById('marketFilter').value;
+      let visible = 0;
+      ALL_ROWS.forEach(tr => {
+        const matchQ = matchesSearch(tr.dataset.sku, q);
+        const cnt = parseInt(tr.dataset.count || '0', 10);
+        const spread = parseFloat(tr.dataset.spread || '0');
+        const matchP = pf === 'all' || (['3', '4'].includes(pf) && cnt === Number(pf)) || (pf === 'missing' && cnt < 4) || (pf === 'gap20' && spread > 20);
+        const matchMarket = !market || tr.dataset.markets.split(' ').includes(market);
+        tr.style.display = (matchQ && matchP && matchMarket) ? '' : 'none';
+        if (!tr.style.display) visible++;
+      });
+      document.getElementById('noMatches').hidden = !ALL_ROWS.length || visible > 0;
+      document.querySelector('.table-wrap').scrollTop = 0;
+      const qKey = comboKey(q);
+      const exact = q ? ALL_ROWS.find(r => !r.style.display && comboKey(r.dataset.name) === qKey) : null;
+      if (exact) showSpotlight(exact.dataset.name);
+      else document.getElementById('spotlight').style.display = 'none';
+    }
+
+    function showSpotlight(cleanSku) {
+      const row = ALL_ROWS.find(x => x.dataset.name === cleanSku);
+      const box = document.getElementById('spotlight');
+      if (!row || !box) return;
+      box.replaceChildren();
+      ['Flipkart', 'Meesho', 'Amazon', 'JioMart'].forEach((platform, i) => {
+        const card = document.createElement('div');
+        card.className = 'plat-card ' + row.cells[i+1].className;
+        const title = document.createElement('h4');
+        title.textContent = platform + ' · ' + cleanSku;
+        card.append(title);
+        for (const node of row.cells[i+1].childNodes) card.append(node.cloneNode(true));
+        box.append(card);
+      });
+      box.style.display = 'grid';
+    }
+  </script>
+</body>
+</html>

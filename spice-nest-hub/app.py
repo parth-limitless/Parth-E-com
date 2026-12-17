@@ -4,9 +4,12 @@ Run run.bat, then open http://localhost:5000
 import csv, io, json, os, random, re, sqlite3, sys, threading, time
 import datetime as dt
 import urllib.request
-from flask import Flask, Response, jsonify, redirect, render_template_string, render_template, request
+import urllib.parse
+from flask import Flask, Response, jsonify, redirect, render_template_string, render_template, request, session, url_for
 
-DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spicenest.db")
+from hub_config import DB_PATH as DB
+from inventory import prepare_inventory, record_prices
+import secrets
 PLATFORMS = ["Flipkart", "Amazon", "Meesho", "Blinkit", "JioMart", "Shopsy"]
 MISMATCH_PCT = 20
 
@@ -104,7 +107,8 @@ def init():
         try:
             import meesho_buyer_monitor
             meesho_buyer_monitor.init_buyer_monitor_db(DB)
-            meesho_buyer_monitor.start_background_scheduler(DB)
+            if os.getenv("SPICE_NEST_DISABLE_SCHEDULER") != "1":
+                meesho_buyer_monitor.start_background_scheduler(DB)
         except Exception as e:
             print(f"[Buyer Monitor Init Warning]: {e}")
 
@@ -276,42 +280,30 @@ def resolve_meesho_product(url):
         if grams and str(int(grams)) not in clean_name:
             clean_name += f' - {int(grams)}g'
 
-    price = None
-    live = 1
-    note = 'In Stock'
+    price, live, note = None, -1, "No verified data available"
     if pid:
-        try:
-            with db() as c:
-                # 1. Prioritize meesho_public_catalog (live updated from console JSON & catalog sync)
-                pub_row = c.execute(
-                    "SELECT * FROM meesho_public_catalog WHERE product_id = ? OR product_url LIKE ?",
-                    (pid, f"%{pid}%")
+        from meesho_catalog_sync import install_meesho_views
+        with db() as c:
+            install_meesho_views(c)
+            if c.execute("PRAGMA table_info(meesho_public_catalog)").fetchone():
+                row = c.execute(
+                    "SELECT * FROM verified_meesho_public_catalog WHERE product_id=?", (pid,)
                 ).fetchone()
-                if pub_row and pub_row["price"] and pub_row["price"] > 0:
-                    price = float(pub_row["price"])
-                    if not clean_name:
-                        clean_name = pub_row["name"]
-                    live = 1 if pub_row["in_stock"] else 0
-                    note = "In Stock" if live else "Out of stock"
-                else:
-                    # 2. Fallback: meesho_catalog
-                    row = c.execute('SELECT * FROM meesho_catalog WHERE product_id = ?', (pid,)).fetchone()
-                    if row:
-                        price = row['price']
-                        if not clean_name:
-                            clean_name = row['title']
-                        if row['status'] == 'DEACTIVATED':
-                            live = 0
-                            note = 'Deactivated'
-                if not price:
-                    pr_row = c.execute("SELECT price FROM prices WHERE platform = 'Meesho' AND price IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
-                    if pr_row:
-                        price = pr_row['price']
-        except Exception:
-            pass
-
-    if not clean_name:
-        clean_name = "Spice Nest Product"
+                if row:
+                    price = row["price"]
+                    clean_name = clean_name or row["name"]
+                    if row["in_stock"] is not None:
+                        live = int(bool(row["in_stock"]))
+                        note = "In Stock" if live else "Out of stock"
+                elif c.execute("SELECT 1 FROM meesho_public_catalog WHERE product_id=?", (pid,)).fetchone():
+                    return price, live, note, clean_name, grams
+            if price is None and c.execute("PRAGMA table_info(meesho_catalog)").fetchone():
+                row = c.execute("SELECT * FROM meesho_catalog WHERE product_id=?", (pid,)).fetchone()
+                if row:
+                    price = row["price"]
+                    clean_name = clean_name or row["title"]
+                    if row["status"] == "DEACTIVATED":
+                        live, note = 0, "Deactivated"
 
     return price, live, note, clean_name, grams
 
@@ -741,9 +733,6 @@ def read_page(page, platform, url):
         text = page.inner_text("body")
         price = text_price(text)
 
-    # Sanity guard: Food / sauce condiment prices must be at least Rs 50
-    if price is not None and price < 50.0:
-        price = None
 
     if price is None:
         return None, (0 if gone else -1), "price nahi mila"
@@ -774,13 +763,10 @@ def scrape_competitor(url):
         p_price, p_live, p_note, p_name, p_grams = resolve_meesho_product(url)
         data["name"] = p_name or "Meesho Product"
         data["brand"] = "Spice Nest" if "spice" in url.lower() else "Meesho Brand"
-        data["price"] = p_price or 199.0
-        data["grams"] = p_grams or 500.0
+        data["price"] = p_price
+        data["grams"] = p_grams
         data["stock"] = p_note
         data["live"] = p_live
-        data["rating"] = 4.1
-        data["reviews"] = 120
-        data["est_orders"] = "350+ bought in past month"
         if data["price"] and data["grams"] and data["grams"] > 0:
             data["p100"] = round((data["price"] / data["grams"]) * 100, 1)
         return data
@@ -1166,7 +1152,7 @@ def randomized_24h_loop():
 
 
 # ---------- Flask Routes ----------
-@app.route("/")
+@app.route("/price-hub")
 def home():
     with db() as c:
         skus = [dict(r) for r in c.execute("SELECT * FROM sku ORDER BY name")]
@@ -1352,7 +1338,7 @@ def api_competitor_save():
 def delete_competitor(cid):
     with db() as c:
         c.execute("DELETE FROM competitors WHERE id=?", (cid,))
-    return redirect("/")
+    return redirect("/price-hub")
 
 
 @app.post("/competitor/refresh/<int:cid>")
@@ -1370,7 +1356,7 @@ def refresh_competitor(cid):
                 c_data.get("reviews"), c_data.get("est_orders"), c_data.get("live"),
                 c_data.get("stock"), now(), cid
             ))
-    return redirect("/")
+    return redirect("/price-hub")
 
 
 @app.get("/api/preview_url")
@@ -1432,11 +1418,8 @@ def trigger_github_sync_background():
             if repo_root not in sys.path:
                 sys.path.insert(0, repo_root)
             import export_price_hub
-            import subprocess
             export_price_hub.export_price_hub_dashboard()
-            subprocess.run("git add docs/ spice-nest-hub/spicenest.db spicenest.db", cwd=repo_root, shell=True, capture_output=True)
-            subprocess.run('git commit -m "Auto-sync: Update Price Hub snapshot on GitHub Pages [skip ci]"', cwd=repo_root, shell=True, capture_output=True)
-            subprocess.run("git push origin main", cwd=repo_root, shell=True, capture_output=True)
+            export_price_hub.publish_snapshot()
             print("[AutoSync] Successfully synced changes to GitHub Pages!")
         except Exception as e:
             print("[AutoSync] Error during GitHub sync:", str(e))
@@ -1446,7 +1429,7 @@ def trigger_github_sync_background():
 @app.post("/api/sync_to_github")
 def api_sync_to_github():
     trigger_github_sync_background()
-    return redirect("/?msg=synced")
+    return redirect("/price-hub?msg=synced")
 
 
 @app.post("/sku/save")
@@ -1508,7 +1491,7 @@ def save():
     threading.Thread(target=check_sku_links, args=(sid,), daemon=True).start()
     trigger_github_sync_background()
     time.sleep(0.3)
-    return redirect("/")
+    return redirect("/price-hub")
 
 
 @app.post("/sku/check/<int:sid>")
@@ -1516,7 +1499,7 @@ def check_single(sid):
     threading.Thread(target=check_sku_links, args=(sid,), daemon=True).start()
     trigger_github_sync_background()
     time.sleep(0.5)
-    return redirect("/")
+    return redirect("/price-hub")
 
 
 @app.post("/sku/delete/<int:sid>")
@@ -1525,7 +1508,7 @@ def delete(sid):
         for t, k in (("sku", "id"), ("links", "sku_id"), ("prices", "sku_id")):
             c.execute(f"DELETE FROM {t} WHERE {k}=?", (sid,))
     trigger_github_sync_background()
-    return redirect("/")
+    return redirect("/price-hub")
 
 
 @app.post("/import")
@@ -1547,7 +1530,7 @@ def imp():
                     sid = c.execute("INSERT INTO sku(name,grams) VALUES(?,?)", (name, g)).lastrowid
                 for pf in PLATFORMS:
                     c.execute("INSERT OR REPLACE INTO links VALUES(?,?,?)", (sid, pf, (row.get(pf) or "").strip()))
-    return redirect("/")
+    return redirect("/price-hub")
 
 
 @app.get("/export.csv")
@@ -1573,7 +1556,7 @@ def export():
 def check():
     threading.Thread(target=check_all_headless, daemon=True).start()
     time.sleep(0.5)
-    return redirect("/")
+    return redirect("/price-hub")
 
 
 @app.get("/api/history")
@@ -1631,16 +1614,6 @@ def clv_dashboard():
     return render_template("clv_dashboard.html", analysis=analysis)
 
 
-@app.post("/api/clv/seed")
-def api_clv_seed():
-    """Seed / Re-seed realistic mock transaction history for RFM & CLV modeling."""
-    import clv_analytics
-    count = clv_analytics.seed_mock_transactions(db_path=DB, num_customers=75, clear_existing=True)
-    if "application/json" in request.headers.get("Accept", "") and not request.form:
-        return jsonify({"success": True, "count": count, "msg": f"Seeded {count} mock transactions!"})
-    return redirect("/clv")
-
-
 @app.get("/api/clv/data")
 def api_clv_data():
     """JSON API returning full CLV model calculations and customer segments."""
@@ -1685,6 +1658,37 @@ def clv_export():
 
 
 # ---------- Flipkart Marketplace Seller Intelligence & P&L Routes ----------
+def _latest_upload(conn, platform):
+    if not _is_admin():
+        return None
+    try:
+        row = conn.execute(f"SELECT * FROM {platform}_upload_logs ORDER BY id DESC LIMIT 1").fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if not row:
+        return None
+    log = dict(row)
+    for key in ("added_skus", "missing_skus"):
+        log[key] = json.loads(log.get(key + "_json") or "[]")
+    return log
+
+
+from decimal import Decimal
+
+
+@app.template_filter("inr")
+def format_inr(value):
+    if value is None:
+        return "—"
+    number = Decimal(str(value))
+    if not number.is_finite():
+        return "—"
+    amount = format(number, ",f")
+    if "." in amount:
+        amount = amount.rstrip("0").rstrip(".")
+    return "₹" + amount
+
+
 @app.route("/flipkart-seller")
 def flipkart_seller_dashboard():
     """Flipkart Seller Intelligence, P&L & Returns Tracking Dashboard."""
@@ -1701,17 +1705,49 @@ def flipkart_seller_dashboard():
     data["changes_items"] = delta_analytics.get("changes_items", [])
     data["delta_summary"] = delta_analytics.get("summary", {})
     try:
+        import sku_cleaner
         with sqlite3.connect(DB) as conn:
             conn.row_factory = sqlite3.Row
+            sku_cleaner.ensure_sku_map_table(conn)
             seller_listings = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT * FROM flipkart_seller_listings ORDER BY updated_at DESC, product_title ASC"
+                    """
+                    SELECT l.*, m.clean_sku, m.status AS sku_status, m.reason AS sku_reason
+                    FROM flipkart_seller_listings l
+                    LEFT JOIN sku_map m
+                      ON m.raw_sku = l.seller_sku_id AND m.product_name = l.product_title
+                    WHERE l.is_current=1
+                    ORDER BY l.updated_at DESC, l.product_title ASC
+                    """
                 ).fetchall()
             ]
+            for listing in seller_listings:
+                price, final = listing["selling_price"], listing["new_final_price"]
+                listing.update(discounted=False, discount=None, discount_pct=None)
+                if price is not None and final is not None and price > final >= 0:
+                    discount = Decimal(str(price)) - Decimal(str(final))
+                    listing.update(discounted=True, discount=discount,
+                                   discount_pct=discount * 100 / Decimal(str(price)))
+            needs_review_items = [
+                s
+                for s in seller_listings
+                if not s.get("clean_sku")
+                or s.get("sku_status") == "NEEDS_REVIEW"
+                or str(s.get("clean_sku") or "").startswith("UNKNOWN:")
+            ]
+            latest_upload_log = _latest_upload(conn, "flipkart")
     except sqlite3.OperationalError:
         seller_listings = []
-    return render_template("flipkart_dashboard.html", data=data, seller_listings=seller_listings)
+        needs_review_items = []
+        latest_upload_log = None
+    return render_template(
+        "flipkart_dashboard.html",
+        data=data,
+        seller_listings=seller_listings,
+        needs_review_items=needs_review_items,
+        latest_upload_log=latest_upload_log,
+    )
 
 
 @app.post("/api/flipkart/upload-seller-xls")
@@ -1722,7 +1758,10 @@ def api_flipkart_upload_seller_xls():
     import pandas as pd
     import datetime as _dt
 
-    df = pd.read_excel(f, sheet_name=0)
+    try:
+        df = pd.read_excel(f, sheet_name=0)
+    except (ValueError, OSError) as exc:
+        return jsonify(status="ERROR", message=f"Invalid seller spreadsheet: {exc}"), 400
     required = ["Product Title", "Seller SKU Id", "Listing Status", "MRP", "Your Selling Price", "Bank Settlement"]
     missing = [c for c in required if c not in df.columns]
     if missing:
@@ -1737,11 +1776,14 @@ def api_flipkart_upload_seller_xls():
 
     now_ts = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     saved = 0
+    uploaded_pairs = []
     with sqlite3.connect(DB) as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS flipkart_seller_listings (
                 seller_sku_id TEXT PRIMARY KEY,
+                is_current INTEGER NOT NULL DEFAULT 1,
+                listing_id TEXT, new_final_price REAL, new_settlement REAL,
                 product_title TEXT,
                 listing_status TEXT,
                 mrp REAL,
@@ -1753,10 +1795,27 @@ def api_flipkart_upload_seller_xls():
             )
             """
         )
+        conn.execute("BEGIN IMMEDIATE")
+        prev_skus = {
+            r[0]
+            for r in conn.execute("SELECT seller_sku_id FROM flipkart_seller_listings WHERE is_current=1").fetchall()
+            if r[0]
+        }
+        uploaded_skus = set()
+        conn.execute("UPDATE flipkart_seller_listings SET is_current=0 WHERE is_current=1")
         for _, row in df.iterrows():
             sku = str(row.get("Seller SKU Id") or "").strip()
-            title = str(row.get("Product Title") or "").strip()
-            status = str(row.get("Listing Status") or "").strip()
+            listing_id = str(
+                row.get("Listing ID")
+                or row.get("Listing Id")
+                or row.get("Flipkart Serial Number")
+                or row.get("FSN")
+                or ""
+            ).strip()
+            if listing_id.lower() == "nan":
+                listing_id = ""
+            title = "" if pd.isna(row.get("Product Title")) else str(row["Product Title"]).strip()
+            status = "" if pd.isna(row.get("Listing Status")) else str(row["Listing Status"]).strip().upper()
             mrp = _num(row.get("MRP"))
             sp = _num(row.get("Your Selling Price"))
             bs = _num(row.get("Bank Settlement"))
@@ -1772,9 +1831,11 @@ def api_flipkart_upload_seller_xls():
             conn.execute(
                 """
                 INSERT INTO flipkart_seller_listings
-                (seller_sku_id, product_title, listing_status, mrp, selling_price, bank_settlement, prev_selling_price, prev_bank_settlement, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (seller_sku_id, listing_id, product_title, listing_status, mrp, selling_price, bank_settlement, prev_selling_price, prev_bank_settlement, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(seller_sku_id) DO UPDATE SET
+                    is_current=1,
+                    listing_id=CASE WHEN excluded.listing_id != '' THEN excluded.listing_id ELSE flipkart_seller_listings.listing_id END,
                     product_title=excluded.product_title,
                     listing_status=excluded.listing_status,
                     mrp=excluded.mrp,
@@ -1784,11 +1845,193 @@ def api_flipkart_upload_seller_xls():
                     bank_settlement=excluded.bank_settlement,
                     updated_at=excluded.updated_at
                 """,
-                (sku, title, status, mrp or 0.0, sp or 0.0, bs or 0.0, prev_sp or 0.0, prev_bs or 0.0, now_ts),
+                (sku, listing_id, title, status, mrp, sp, bs, prev_sp, prev_bs, now_ts),
             )
+            uploaded_pairs.append((sku, title))
+            uploaded_skus.add(sku)
             saved += 1
+        if not uploaded_skus:
+            conn.rollback()
+            return jsonify(status="ERROR", message="No valid inventory rows"), 400
+        record_prices(conn, "flipkart", now_ts[:10], conn.execute(
+            "SELECT seller_sku_id, selling_price FROM flipkart_seller_listings WHERE is_current=1"
+        ))
+        import json as _json
+        import sku_cleaner
+        sku_summary = sku_cleaner.process_listings_skus(conn, uploaded_pairs, commit=False)
+        added_skus = sorted(uploaded_skus - prev_skus)
+        missing_skus = sorted(prev_skus - uploaded_skus)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS flipkart_upload_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                upload_date TEXT,
+                total_rows INTEGER,
+                added_count INTEGER,
+                missing_count INTEGER,
+                added_skus_json TEXT,
+                missing_skus_json TEXT,
+                created_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO flipkart_upload_logs
+            (upload_date, total_rows, added_count, missing_count, added_skus_json, missing_skus_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                now_ts[:10],
+                saved,
+                len(added_skus),
+                len(missing_skus),
+                _json.dumps(added_skus),
+                _json.dumps(missing_skus),
+                now_ts,
+            ),
+        )
         conn.commit()
-    return jsonify({"status": "SUCCESS", "saved": saved, "updated_at": now_ts})
+        sku_summary["added_count"] = len(added_skus)
+        sku_summary["missing_count"] = len(missing_skus)
+    return jsonify({"status": "SUCCESS", "saved": saved, "updated_at": now_ts, "sku_summary": sku_summary})
+
+
+@app.post("/api/flipkart/upload-promo-xls")
+def api_flipkart_upload_promo_xls():
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"status": "ERROR", "message": "No Excel file uploaded"}), 400
+    import pandas as pd
+    try:
+        df = pd.read_excel(f, sheet_name=0)
+        if "Listing ID" not in df.columns:
+            f.seek(0)
+            df = pd.read_excel(f, sheet_name=0, header=1)
+    except (ValueError, OSError) as exc:
+        return jsonify(status="ERROR", message=f"Invalid promotion spreadsheet: {exc}"), 400
+    required = ["Listing ID", "New Final Price", "New Settlement"]
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        return jsonify({"status": "ERROR", "message": f"Missing columns: {', '.join(missing)}"}), 400
+
+    def _num(val):
+        try:
+            s = str(val).replace(",", "").replace("₹", "").strip()
+            return float(s) if s and s.lower() != "nan" else None
+        except Exception:
+            return None
+
+    matched = 0
+    total = 0
+    with sqlite3.connect(DB) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='flipkart_seller_listings'").fetchone():
+            return jsonify(status="ERROR", message="Upload seller listings first"), 400
+        for _, row in df.iterrows():
+            lid = "" if pd.isna(row.get("Listing ID")) else str(row["Listing ID"]).strip()
+            sku_id = "" if pd.isna(row.get("SKU ID")) else str(row["SKU ID"]).strip()
+            if not (lid or sku_id):
+                continue
+            nfp = _num(row.get("New Final Price"))
+            ns = _num(row.get("New Settlement"))
+            total += 1
+            cur = conn.execute(
+                """
+                UPDATE flipkart_seller_listings
+                SET new_final_price = ?, new_settlement = ?,
+                    listing_id = COALESCE(NULLIF(?, ''), listing_id)
+                WHERE is_current=1 AND seller_sku_id = COALESCE(
+                    (SELECT seller_sku_id FROM flipkart_seller_listings
+                     WHERE is_current=1 AND listing_id=? AND ?!=''), NULLIF(?, ''))
+                """,
+                (nfp, ns, lid, lid, lid, sku_id),
+            )
+            if cur.rowcount > 0:
+                matched += cur.rowcount
+        conn.commit()
+    return jsonify({"status": "SUCCESS", "matched": matched, "total": total})
+
+
+@app.post("/api/flipkart/sku-map/resolve")
+def api_flipkart_sku_map_resolve():
+    payload = request.get_json(silent=True) or {}
+    items = payload.get("items")
+    if not isinstance(items, list):
+        items = [payload]
+
+    clean_items = []
+    for it in items:
+        raw_sku = str(it.get("raw_sku") or "").strip()
+        product_name = str(it.get("product_name") or "").strip()
+        clean_sku = str(it.get("clean_sku") or "").strip()
+        if (raw_sku or product_name) and clean_sku:
+            clean_items.append((raw_sku, product_name, clean_sku))
+
+    if not clean_items:
+        return jsonify({"status": "ERROR", "message": "raw_sku/product_name and clean_sku are required"}), 400
+
+    import datetime as _dt
+    import sku_cleaner
+    now_ts = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with sqlite3.connect(DB) as conn:
+        sku_cleaner.ensure_sku_map_table(conn)
+        for raw_sku, product_name, clean_sku in clean_items:
+            conn.execute(
+                """
+                INSERT INTO sku_map (raw_sku, product_name, clean_sku, status, reason, verified_by, updated_at)
+                VALUES (?, ?, ?, 'MANUAL', '', 'manual', ?)
+                ON CONFLICT(raw_sku, product_name) DO UPDATE SET
+                    clean_sku=excluded.clean_sku,
+                    status='MANUAL',
+                    reason='',
+                    verified_by='manual',
+                    updated_at=excluded.updated_at
+                """,
+                (raw_sku, product_name, clean_sku, now_ts),
+            )
+        conn.commit()
+    return jsonify({"status": "SUCCESS", "saved": len(clean_items), "clean_sku": clean_items[0][2]})
+
+
+@app.get("/api/flipkart/sku-map/export")
+def api_flipkart_sku_map_export():
+    fmt = (request.args.get("format") or "csv").lower()
+    import csv
+    import io
+    import sku_cleaner
+    from flask import Response
+    with sqlite3.connect(DB) as conn:
+        conn.row_factory = sqlite3.Row
+        sku_cleaner.ensure_sku_map_table(conn)
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT l.seller_sku_id, l.product_title, m.clean_sku, m.status AS sku_status,
+                       l.listing_status, l.mrp, l.selling_price, l.bank_settlement, l.updated_at
+                FROM flipkart_seller_listings l
+                LEFT JOIN sku_map m
+                  ON m.raw_sku = l.seller_sku_id AND m.product_name = l.product_title
+                WHERE l.is_current=1
+                ORDER BY l.product_title ASC
+                """
+            ).fetchall()
+        ]
+    if fmt == "json":
+        return jsonify(rows)
+    buf = io.StringIO()
+    fieldnames = [
+        "seller_sku_id", "product_title", "clean_sku", "sku_status",
+        "listing_status", "mrp", "selling_price", "bank_settlement", "updated_at",
+    ]
+    writer = csv.DictWriter(buf, fieldnames=fieldnames)
+    writer.writeheader()
+    writer.writerows(rows)
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=flipkart_clean_skus.csv"},
+    )
 
 
 def _record_amazon_snapshot_and_diff(conn, rows, now_iso):
@@ -1894,14 +2137,226 @@ def amazon_seller_dashboard():
         combined.setdefault(w.get("asin"), w)
     all_rows = list(combined.values())
     in_stock = sum(1 for x in all_rows if x.get("in_stock") != 0)
-    prices = [float(x["price"]) for x in all_rows if x.get("price")]
+    prices = [float(x["price"]) for x in all_rows if x.get("price") is not None]
     summary = {
         "total": len(all_rows),
         "in_stock": in_stock,
         "out_of_stock": len(all_rows) - in_stock,
         "avg_price": (sum(prices) / len(prices)) if prices else 0.0,
     }
-    return render_template("amazon_dashboard.html", items=items, summary=summary, watchlist=watchlist, changes=changes)
+    try:
+        import sku_cleaner
+        with sqlite3.connect(DB) as sconn:
+            sconn.row_factory = sqlite3.Row
+            sku_cleaner.ensure_sku_map_table(sconn)
+            seller_listings = [
+                dict(r)
+                for r in sconn.execute(
+                    """
+                    SELECT l.*, m.clean_sku, m.status AS sku_status, m.reason AS sku_reason
+                    FROM amazon_seller_listings l
+                    LEFT JOIN sku_map m
+                      ON m.raw_sku = l.sku AND m.product_name = l.sku
+                    WHERE l.is_current=1
+                    ORDER BY l.updated_at DESC, l.sku ASC
+                    """
+                ).fetchall()
+            ]
+            needs_review_items = [
+                s
+                for s in seller_listings
+                if not s.get("clean_sku")
+                or s.get("sku_status") == "NEEDS_REVIEW"
+                or str(s.get("clean_sku") or "").startswith("UNKNOWN:")
+            ]
+            latest_upload_log = _latest_upload(sconn, "amazon")
+    except sqlite3.OperationalError:
+        seller_listings = []
+        needs_review_items = []
+        latest_upload_log = None
+    return render_template(
+        "amazon_dashboard.html",
+        items=items,
+        summary=summary,
+        watchlist=watchlist,
+        changes=changes,
+        seller_listings=seller_listings,
+        needs_review_items=needs_review_items,
+        latest_upload_log=latest_upload_log,
+    )
+
+
+@app.post("/api/amazon/upload-inventory-txt")
+def api_amazon_upload_inventory_txt():
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"status": "ERROR", "message": "No Inventory Report file uploaded"}), 400
+    import csv
+    import datetime as _dt
+    import io
+    import json as _json
+    import sku_cleaner
+
+    raw_text = f.read().decode("utf-8-sig", errors="replace")
+    first_line = raw_text.splitlines()[0] if raw_text.splitlines() else ""
+    delim = "\t" if "\t" in first_line else ","
+    reader = csv.DictReader(io.StringIO(raw_text), delimiter=delim)
+    reader.fieldnames = [(h or "").strip() for h in (reader.fieldnames or [])]
+    headers = set(reader.fieldnames)
+    if "sku" not in headers or "asin" not in headers:
+        return jsonify({"status": "ERROR", "message": "Missing required columns: sku, asin"}), 400
+
+    def _num(val):
+        try:
+            s = str(val).replace(",", "").replace("₹", "").strip()
+            return float(s) if s and s.lower() != "nan" else None
+        except Exception:
+            return None
+
+    now_ts = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    saved = 0
+    uploaded_pairs = []
+    uploaded_skus = set()
+
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS amazon_seller_listings (
+                sku TEXT PRIMARY KEY,
+                is_current INTEGER NOT NULL DEFAULT 1,
+                asin TEXT,
+                price REAL,
+                prev_price REAL,
+                quantity INTEGER,
+                business_price REAL,
+                updated_at TEXT
+            )
+            """
+        )
+        conn.execute("BEGIN IMMEDIATE")
+        prev_skus = {
+            r[0]
+            for r in conn.execute("SELECT sku FROM amazon_seller_listings WHERE is_current=1").fetchall()
+            if r[0]
+        }
+        conn.execute("UPDATE amazon_seller_listings SET is_current=0 WHERE is_current=1")
+        for row in reader:
+            # Normalize non-breaking spaces in Amazon SKU strings
+            sku = (row.get("sku") or "").replace("\xa0", " ").strip()
+            asin = (row.get("asin") or "").strip()
+            if not sku or not asin:
+                conn.rollback()
+                return jsonify(status="ERROR", message=f"Missing SKU or ASIN on row {reader.line_num}"), 400
+            price = _num(row.get("price"))
+            qty_f = _num(row.get("quantity"))
+            qty = int(qty_f) if qty_f is not None else None
+            bprice = _num(row.get("Business Price"))
+            prev = conn.execute("SELECT price FROM amazon_seller_listings WHERE sku=?", (sku,)).fetchone()
+            prev_price = prev[0] if prev else price
+            conn.execute(
+                """
+                INSERT INTO amazon_seller_listings
+                (sku, asin, price, prev_price, quantity, business_price, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(sku) DO UPDATE SET
+                    is_current=1,
+                    asin=excluded.asin,
+                    prev_price=amazon_seller_listings.price,
+                    price=excluded.price,
+                    quantity=excluded.quantity,
+                    business_price=excluded.business_price,
+                    updated_at=excluded.updated_at
+                """,
+                (sku, asin, price, prev_price, qty, bprice, now_ts),
+            )
+            uploaded_pairs.append((sku, sku))
+            uploaded_skus.add(sku)
+            saved += 1
+        if not uploaded_skus:
+            conn.rollback()
+            return jsonify(status="ERROR", message="No valid inventory rows"), 400
+        record_prices(conn, "amazon", now_ts[:10], conn.execute(
+            "SELECT sku, price FROM amazon_seller_listings WHERE is_current=1"
+        ))
+
+        sku_summary = sku_cleaner.process_listings_skus(conn, uploaded_pairs, commit=False)
+        added_skus = sorted(uploaded_skus - prev_skus)
+        missing_skus = sorted(prev_skus - uploaded_skus)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS amazon_upload_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                upload_date TEXT,
+                total_rows INTEGER,
+                added_count INTEGER,
+                missing_count INTEGER,
+                added_skus_json TEXT,
+                missing_skus_json TEXT,
+                created_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO amazon_upload_logs
+            (upload_date, total_rows, added_count, missing_count, added_skus_json, missing_skus_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                now_ts[:10],
+                saved,
+                len(added_skus),
+                len(missing_skus),
+                _json.dumps(added_skus),
+                _json.dumps(missing_skus),
+                now_ts,
+            ),
+        )
+        conn.commit()
+        sku_summary["added_count"] = len(added_skus)
+        sku_summary["missing_count"] = len(missing_skus)
+    return jsonify({"status": "SUCCESS", "saved": saved, "updated_at": now_ts, "sku_summary": sku_summary})
+
+
+@app.get("/api/amazon/sku-map/export")
+def api_amazon_sku_map_export():
+    fmt = (request.args.get("format") or "csv").lower()
+    import csv
+    import io
+    import sku_cleaner
+    from flask import Response
+
+    with sqlite3.connect(DB) as conn:
+        conn.row_factory = sqlite3.Row
+        sku_cleaner.ensure_sku_map_table(conn)
+        try:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT l.sku, l.asin, m.clean_sku, m.status AS sku_status,
+                           l.price, l.business_price, l.quantity, l.updated_at
+                    FROM amazon_seller_listings l
+                    LEFT JOIN sku_map m ON m.raw_sku = l.sku AND m.product_name = l.sku
+                    WHERE l.is_current=1
+                    ORDER BY l.sku ASC
+                    """
+                ).fetchall()
+            ]
+        except sqlite3.OperationalError:
+            rows = []
+    if fmt == "json":
+        return jsonify(rows)
+    buf = io.StringIO()
+    fieldnames = ["sku", "asin", "clean_sku", "sku_status", "price", "business_price", "quantity", "updated_at"]
+    writer = csv.DictWriter(buf, fieldnames=fieldnames)
+    writer.writeheader()
+    writer.writerows(rows)
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=amazon_clean_skus.csv"},
+    )
 
 
 @app.get("/api/amazon/price-history")
@@ -2043,12 +2498,12 @@ def api_amazon_watchlist_check():
 
 @app.post("/api/flipkart/sync")
 def api_flipkart_sync():
-    """Sync orders from Flipkart Seller API or simulation engine."""
+    """Sync verified orders from the Flipkart Seller API."""
     import flipkart_tracker
-    res = flipkart_tracker.sync_flipkart_orders(db_path=DB, num_mock_orders=50)
+    res = flipkart_tracker.sync_flipkart_orders(db_path=DB)
     if "application/json" in request.headers.get("Accept", "") and not request.form:
         return jsonify(res)
-    return redirect("/flipkart-seller")
+    return redirect("/flipkart-seller" if res["success"] else "/flipkart-seller?sync=unavailable")
 
 
 @app.get("/api/flipkart/data")
@@ -2125,6 +2580,27 @@ def meesho_catalog_dashboard():
         data["catalog"] = intel["products"]
         data["intelligence"] = intel["summary"]
         data["alerts"] = alerts
+
+        # Attach Clean SKU from sku_map
+        try:
+            import sku_cleaner
+            with sqlite3.connect(DB) as sconn:
+                sconn.row_factory = sqlite3.Row
+                sku_cleaner.ensure_sku_map_table(sconn)
+                map_rows = sconn.execute("SELECT raw_sku, product_name, clean_sku, status, reason FROM sku_map").fetchall()
+                sku_lookup = {(r["raw_sku"], r["product_name"]): dict(r) for r in map_rows}
+        except Exception:
+            sku_lookup = {}
+
+        needs_review_items = []
+        for p in data["catalog"]:
+            m = sku_lookup.get((str(p.get("product_id") or "").strip(), str(p.get("name") or "").strip()))
+            p["clean_sku"] = m["clean_sku"] if m else ""
+            p["sku_status"] = m["status"] if m else ""
+            p["sku_reason"] = m["reason"] if m else ""
+            if not p["clean_sku"] or p["sku_status"] == "NEEDS_REVIEW" or str(p["clean_sku"]).startswith("UNKNOWN:"):
+                needs_review_items.append(p)
+        data["needs_review_items"] = needs_review_items
         masked_key = f"{api_key[:6]}...{api_key[-4:]}" if len(api_key) > 10 else ("Configured" if api_key else "")
     
         # Fetch Tracker Health & Diagnostics
@@ -2207,6 +2683,8 @@ def api_meesho_price_history():
     db_path = DB
     
     with sqlite3.connect(db_path) as conn:
+        from meesho_catalog_sync import install_meesho_views
+        install_meesho_views(conn)
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
         
@@ -2215,16 +2693,16 @@ def api_meesho_price_history():
                 SELECT SUBSTR(scraped_at, 1, 10) as dt, 
                        ROUND(AVG(price), 1) as avg_price,
                        COUNT(DISTINCT product_id) as count
-                FROM meesho_snapshots
+                FROM verified_meesho_snapshots
                 GROUP BY dt
                 ORDER BY dt ASC
             """).fetchall()
             
-            latest = cur.execute("SELECT SUBSTR(updated_at, 1, 10) as dt, ROUND(AVG(price), 1) as avg_price FROM meesho_public_catalog").fetchone()
+            latest = cur.execute("SELECT SUBSTR(MAX(updated_at), 1, 10) as dt, COUNT(price) as count, ROUND(AVG(price), 1) as avg_price FROM verified_meesho_public_catalog").fetchone()
             timeline = [dict(r) for r in rows]
             if latest and latest["dt"]:
                 if not any(t["dt"] == latest["dt"] for t in timeline):
-                    timeline.append({"dt": latest["dt"], "avg_price": latest["avg_price"], "count": len(timeline)})
+                    timeline.append({"dt": latest["dt"], "avg_price": latest["avg_price"], "count": latest["count"]})
             
             changes = [dict(c) for c in cur.execute("""
                 SELECT detected_at as ts, product_id, name, old_value as old_p, new_value as new_p, pct_change, change_type
@@ -2242,14 +2720,14 @@ def api_meesho_price_history():
             resp.headers["Access-Control-Allow-Origin"] = "*"
             return resp
         else:
-            curr = cur.execute("SELECT * FROM meesho_public_catalog WHERE product_id = ?", (pid,)).fetchone()
+            curr = cur.execute("SELECT * FROM verified_meesho_public_catalog WHERE product_id = ?", (pid,)).fetchone()
             p_name = curr["name"] if curr else f"Product {pid}"
             current_p = curr["price"] if curr else None
             prev_p = curr["prev_price"] if curr else None
             
             snaps = cur.execute("""
                 SELECT SUBSTR(scraped_at, 1, 10) as dt, price
-                FROM meesho_snapshots
+                FROM verified_meesho_snapshots
                 WHERE product_id = ?
                 ORDER BY scraped_at ASC
             """, (pid,)).fetchall()
@@ -2272,14 +2750,6 @@ def api_meesho_price_history():
             if curr and curr["updated_at"]:
                 u_dt = curr["updated_at"][:10]
                 date_price_map[u_dt] = float(curr["price"])
-                if prev_p and len(date_price_map) == 1:
-                    import datetime as dtm
-                    try:
-                        prev_day = (dtm.datetime.strptime(u_dt, "%Y-%m-%d") - dtm.timedelta(days=1)).strftime("%Y-%m-%d")
-                        date_price_map[prev_day] = float(prev_p)
-                    except Exception:
-                        pass
-            
             sorted_dates = sorted(date_price_map.keys())
             timeline = [{"dt": d, "price": date_price_map[d]} for d in sorted_dates]
             
@@ -2339,7 +2809,7 @@ def download_meesho_catalog_json():
     """Downloads the latest Meesho catalog as JSON."""
     from flask import Response
     import json, sqlite3
-    conn = sqlite3.connect("spicenest.db")
+    conn = sqlite3.connect(DB)
     conn.row_factory = sqlite3.Row
     c = conn.cursor()
     rows = c.execute("SELECT * FROM meesho_catalog").fetchall()
@@ -2376,18 +2846,16 @@ def api_meesho_save_key():
 
 @app.post("/api/meesho/sync")
 def api_meesho_sync():
-    """Trigger Meesho Catalog sync via ScrapingBee or Mock Engine."""
+    """Trigger Meesho Catalog sync via ScrapingBee."""
     import meesho_catalog_sync
     api_key = get_system_setting("SCRAPINGBEE_API_KEY", "")
-    use_mock = not bool(api_key)
     res = meesho_catalog_sync.run_pipeline(
         api_key=api_key,
         max_products=51,
         db_path=DB,
-        use_mock=use_mock
     )
     if "application/json" in request.headers.get("Accept", "") and not request.form:
-        return jsonify({"status": "success", "count": len(res), "mode": "live" if api_key else "simulation"})
+        return jsonify({"status": "success" if res else "unavailable", "count": len(res), "mode": "live" if res else "unavailable"})
     return redirect("/meesho-catalog")
 
 
@@ -2411,7 +2879,7 @@ def api_meesho_product_timeline(product_id):
     return jsonify(res)
 
 
-@app.route("/api/meesho/verify-all-prices", methods=["POST", "GET"])
+@app.route("/api/meesho/verify-all-prices", methods=["POST"])
 def api_meesho_verify_all_prices():
     """Verify & Audit Exact Live Prices for All 51 Meesho SKUs."""
     import meesho_analytics_engine
@@ -2456,6 +2924,20 @@ def meesho_export():
 
 
 
+def _parse_catalog_rows(rows, parse_item):
+    """Reject incomplete imports before a catalog or its history is modified."""
+    parsed = []
+    for row in rows:
+        product = parse_item(row)
+        if not product or not (0 <= product["price"] < float("inf")):
+            raise ValueError("Missing or invalid product price")
+        for key, cast in (("rating", float), ("review_count", int)):
+            if product.get(key) is not None:
+                product[key] = cast(product[key])
+        parsed.append(product)
+    return parsed
+
+
 @app.route("/api/meesho/upload-json", methods=["POST", "OPTIONS"])
 def api_meesho_upload_json():
     """
@@ -2488,6 +2970,11 @@ def api_meesho_upload_json():
         except Exception:
             pass
 
+    # Only an explicit, admin-confirmed full store snapshot may retire products.
+    complete = _is_admin() and (
+        request.form.get("complete_snapshot") == "true" or
+        (isinstance(raw_data, dict) and raw_data.get("complete_snapshot") is True)
+    )
     if isinstance(raw_data, dict):
         if "products" in raw_data and isinstance(raw_data["products"], list):
             raw_data = raw_data["products"]
@@ -2511,16 +2998,16 @@ def api_meesho_upload_json():
 
         if 'price' in it and 'name' in it and not re.match(r'^\+\d+\s*more', str(it.get('name', '')), re.I):
             p_val = it.get('price')
-            price_f = float(p_val) if p_val is not None else 150.0
-            m_val = it.get('mrp') or price_f
-            mrp_f = float(m_val) if m_val is not None else price_f
+            price_f = float(p_val)
+            m_val = it.get('mrp')
+            mrp_f = float(m_val) if m_val is not None else None
             return {
                 'product_id': pid,
                 'name': it['name'],
                 'price': price_f,
                 'mrp': mrp_f,
-                'rating': float(it.get('rating') or 4.0),
-                'review_count': int(it.get('review_count') or 100),
+                'rating': it.get('rating'),
+                'review_count': it.get('review_count'),
                 'product_url': url,
                 'image_url': img,
                 'in_stock': bool(it.get('in_stock', True))
@@ -2539,15 +3026,12 @@ def api_meesho_upload_json():
 
         # Extract selling price & MRP
         prices = [float(x.replace(',', '')) for x in re.findall(r'₹\s*([\d,]+(?:\.\d+)?)', txt)]
-        selling_price = prices[0] if len(prices) > 0 else 150.0
-        mrp = prices[1] if len(prices) > 1 else selling_price
-
-        # Enforce >= 50 sanity
-        if selling_price < 50.0:
-            selling_price = mrp if mrp >= 50.0 else 145.0
-
-        rating = 4.0
-        review_count = 100
+        if not prices:
+            return None
+        selling_price = prices[0]
+        mrp = prices[1] if len(prices) > 1 else None
+        rating = None
+        review_count = None
         for p in parts:
             if re.match(r'^\d\.\d$', p):
                 try: rating = float(p)
@@ -2569,7 +3053,18 @@ def api_meesho_upload_json():
             'in_stock': True
         }
 
-    parsed_items = [parse_item(it) for it in raw_data if it.get('id') or it.get('product_id')]
+    if any(not isinstance(it, dict) or not str(it.get("id") or it.get("product_id") or "").strip()
+           for it in raw_data):
+        return jsonify(status="ERROR", message="Missing product ID"), 400
+    try:
+        parsed_items = _parse_catalog_rows(raw_data, parse_item)
+    except (ValueError, TypeError, OverflowError):
+        return jsonify(status="ERROR", message="Invalid catalog number"), 400
+    for item in parsed_items:
+        item["product_id"] = str(item["product_id"]).strip()
+        item["name"] = item["name"].strip()
+    if complete and len({p["product_id"] for p in parsed_items}) != len(parsed_items):
+        return jsonify(status="ERROR", message="Duplicate IDs in complete snapshot"), 400
     if not parsed_items:
         resp = jsonify({"status": "ERROR", "error": "No valid products found in JSON"})
         resp.headers["Access-Control-Allow-Origin"] = "*"
@@ -2581,10 +3076,18 @@ def api_meesho_upload_json():
     price_hikes_count = 0
     new_skus_count = 0
 
+    from meesho_tracker.storage import TrackerStorage
+    TrackerStorage(DB)
     with sqlite3.connect(DB) as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
 
+        cur.execute("BEGIN IMMEDIATE")
+        linked = {}
+        for row in cur.execute("SELECT sku_id, url FROM links WHERE platform='Meesho'"):
+            match = re.search(r"/p/([^/?#]+)", row["url"] or "")
+            if match:
+                linked.setdefault(match.group(1), []).append(row["sku_id"])
         existing = {r["product_id"]: dict(r) for r in cur.execute("SELECT * FROM meesho_public_catalog").fetchall()}
 
         for p in parsed_items:
@@ -2635,7 +3138,7 @@ def api_meesho_upload_json():
                     product_url=excluded.product_url,
                     data_source=excluded.data_source,
                     updated_at=excluded.updated_at
-            """, (pid, p['name'], new_price, float(p['mrp']), float(p['rating']), int(p['review_count']), p.get('image_url', ''), p_url, now_iso, prev_price, prev_price))
+            """, (pid, p['name'], new_price, p['mrp'], p['rating'], p['review_count'], p.get('image_url', ''), p_url, now_iso, prev_price, prev_price))
 
             # Also keep meesho_catalog synchronized
             cur.execute("""
@@ -2646,37 +3149,42 @@ def api_meesho_upload_json():
                     price=excluded.price,
                     product_url=excluded.product_url,
                     image_url=excluded.image_url,
-                    status='ACTIVE',
+                    status='ACTIVE', deactivated_at=NULL,
                     last_seen=excluded.last_seen
             """, (pid, p['name'], new_price, p_url, p.get('image_url', ''), now_iso, now_iso))
 
-            # Automatically sync linked SKUs in Price Hub prices table strictly by exact product_id
-            matched_links = cur.execute(
-                "SELECT sku_id FROM links WHERE platform='Meesho' AND url LIKE ?",
-                (f"%{pid}%",)
-            ).fetchall()
-            for ml in matched_links:
-                cur.execute(
-                    "INSERT INTO prices (ts, sku_id, platform, price, live, note) VALUES (?, ?, 'Meesho', ?, 1, 'In Stock')",
-                    (now_iso, ml["sku_id"], new_price)
-                )
+            cur.executemany(
+                "INSERT INTO prices (ts, sku_id, platform, price, live, note) VALUES (?, ?, 'Meesho', ?, 1, 'In Stock')",
+                [(now_iso, sku_id, new_price) for sku_id in linked.get(pid, [])],
+            )
 
+        record_prices(conn, "meesho", now_iso[:10], ((p["product_id"], p["price"]) for p in parsed_items))
+        uploaded_pids = [str(p["product_id"]).strip() for p in parsed_items]
+        if complete and uploaded_pids:
+            placeholders = ",".join("?" for _ in uploaded_pids)
+            cur.execute(
+                f"UPDATE meesho_public_catalog SET in_stock = 0 WHERE supplier_name LIKE '%Spice Nest%' AND product_id NOT IN ({placeholders})",
+                uploaded_pids,
+            )
+            cur.execute(
+                f"UPDATE meesho_catalog SET status = 'DEACTIVATED', deactivated_at = COALESCE(deactivated_at, ?) WHERE product_id NOT IN ({placeholders})",
+                [now_iso] + uploaded_pids,
+            )
+        import sku_cleaner
+        sku_cleaner.process_listings_skus(
+            conn, [(p["product_id"], p["name"]) for p in parsed_items], commit=False
+        )
         conn.commit()
-
-    root_db = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "spicenest.db")
-    if os.path.exists(root_db) and os.path.abspath(root_db) != os.path.abspath(DB):
-        try:
-            import shutil
-            shutil.copy2(DB, root_db)
-        except Exception:
-            pass
+        current_catalog = conn.execute(
+            "SELECT * FROM meesho_public_catalog WHERE in_stock=1 AND supplier_name LIKE '%Spice Nest%'"
+        ).fetchall()
 
     try:
-        csv_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "meesho_catalog.csv")
+        csv_path = os.path.join(os.path.dirname(DB), "meesho_catalog.csv")
         with open(csv_path, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["product_id", "name", "price", "mrp", "supplier_name", "rating", "review_count", "in_stock", "image_url", "product_url", "data_source"])
-            for p in parsed_items:
+            for p in map(dict, current_catalog):
                 w.writerow([p["product_id"], p["name"], p["price"], p["mrp"], "Spice Nest Impex Private Limited", p["rating"], p["review_count"], True, p.get("image_url", ""), p.get("product_url", ""), "console_sync"])
     except Exception:
         pass
@@ -2756,18 +3264,18 @@ def api_flipkart_upload_json():
             try:
                 p_val = float(str(it['price']).replace('₹', '').replace(',', '').strip())
             except Exception:
-                p_val = 150.0
+                return None
             try:
-                mrp_val = float(str(it.get('mrp', p_val)).replace('₹', '').replace(',', '').strip())
+                mrp_val = float(str(it.get('mrp')).replace('₹', '').replace(',', '').strip())
             except Exception:
-                mrp_val = p_val
+                mrp_val = None
             return {
                 'product_id': pid or re.sub(r'[^a-zA-Z0-9]+', '', name)[:16],
                 'name': name,
                 'price': p_val,
                 'mrp': mrp_val,
-                'rating': float(it.get('rating') or 4.1),
-                'review_count': int(it.get('review_count') or 50),
+                'rating': it.get('rating'),
+                'review_count': it.get('review_count'),
                 'product_url': url,
                 'image_url': img,
                 'in_stock': bool(it.get('in_stock', True))
@@ -2778,14 +3286,12 @@ def api_flipkart_upload_json():
             name = parts[0] if parts else 'Spice Nest Flipkart Product'
 
         prices = [float(x.replace(',', '')) for x in re.findall(r'₹\s*([\d,]+(?:\.\d+)?)', txt)]
-        selling_price = prices[0] if len(prices) > 0 else 150.0
-        mrp = prices[1] if len(prices) > 1 else selling_price
-
-        if selling_price < 50.0:
-            selling_price = mrp if mrp >= 50.0 else 150.0
-
-        rating = 4.1
-        review_count = 50
+        if not prices:
+            return None
+        selling_price = prices[0]
+        mrp = prices[1] if len(prices) > 1 else None
+        rating = None
+        review_count = None
         for p in parts:
             if re.match(r'^\d\.\d$', p):
                 try: rating = float(p)
@@ -2814,7 +3320,10 @@ def api_flipkart_upload_json():
             'in_stock': True
         }
 
-    parsed_items = [parse_item(it) for it in raw_data if it]
+    try:
+        parsed_items = _parse_catalog_rows(raw_data, parse_item)
+    except (ValueError, TypeError, OverflowError):
+        return jsonify(status="ERROR", message="Invalid catalog number"), 400
     if not parsed_items:
         resp = jsonify({"status": "ERROR", "error": "No valid products found in JSON"})
         resp.headers["Access-Control-Allow-Origin"] = "*"
@@ -2869,7 +3378,7 @@ def api_flipkart_upload_json():
                     image_url=excluded.image_url,
                     product_url=excluded.product_url,
                     last_seen=excluded.last_seen
-            """, (pid, p_name, new_price, float(p['mrp']), float(p['rating']), int(p['review_count']), p.get('image_url', ''), p_url, now_iso))
+            """, (pid, p_name, new_price, p['mrp'], p['rating'], p['review_count'], p.get('image_url', ''), p_url, now_iso))
 
             matched_sku_ids = set()
             if pid:
@@ -2911,13 +3420,6 @@ def api_flipkart_upload_json():
 
         conn.commit()
 
-    root_db = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "spicenest.db")
-    if os.path.exists(root_db) and os.path.abspath(root_db) != os.path.abspath(DB):
-        try:
-            import shutil
-            shutil.copy2(DB, root_db)
-        except Exception:
-            pass
 
     try:
         csv_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flipkart_catalog.csv")
@@ -3004,18 +3506,18 @@ def api_amazon_upload_json():
             try:
                 p_val = float(str(it['price']).replace('₹', '').replace(',', '').strip())
             except Exception:
-                p_val = 150.0
+                return None
             try:
-                mrp_val = float(str(it.get('mrp', p_val)).replace('₹', '').replace(',', '').strip())
+                mrp_val = float(str(it.get('mrp')).replace('₹', '').replace(',', '').strip())
             except Exception:
-                mrp_val = p_val
+                mrp_val = None
             return {
                 'product_id': asin or re.sub(r'[^a-zA-Z0-9]+', '', name)[:16],
                 'name': name,
                 'price': p_val,
                 'mrp': mrp_val,
-                'rating': float(it.get('rating') or 4.2),
-                'review_count': int(it.get('review_count') or 50),
+                'rating': it.get('rating'),
+                'review_count': it.get('review_count'),
                 'product_url': url,
                 'image_url': img,
                 'in_stock': bool(it.get('in_stock', True))
@@ -3026,14 +3528,12 @@ def api_amazon_upload_json():
             name = parts[0] if parts else 'Spice Nest Amazon Product'
 
         prices = [float(x.replace(',', '')) for x in re.findall(r'₹\s*([\d,]+(?:\.\d+)?)', txt)]
-        selling_price = prices[0] if len(prices) > 0 else 150.0
-        mrp = prices[1] if len(prices) > 1 else selling_price
-
-        if selling_price < 50.0:
-            selling_price = mrp if mrp >= 50.0 else 150.0
-
-        rating = 4.2
-        review_count = 50
+        if not prices:
+            return None
+        selling_price = prices[0]
+        mrp = prices[1] if len(prices) > 1 else None
+        rating = None
+        review_count = None
         for p in parts:
             if re.match(r'^\d\.\d$', p):
                 try: rating = float(p)
@@ -3062,7 +3562,10 @@ def api_amazon_upload_json():
             'in_stock': True
         }
 
-    parsed_items = [parse_amazon_item(it) for it in raw_data if it]
+    try:
+        parsed_items = _parse_catalog_rows(raw_data, parse_amazon_item)
+    except (ValueError, TypeError, OverflowError):
+        return jsonify(status="ERROR", message="Invalid catalog number"), 400
     if not parsed_items:
         resp = jsonify({"status": "ERROR", "error": "No valid products found in JSON"})
         resp.headers["Access-Control-Allow-Origin"] = "*"
@@ -3117,7 +3620,7 @@ def api_amazon_upload_json():
                     image_url=excluded.image_url,
                     product_url=excluded.product_url,
                     last_seen=excluded.last_seen
-            """, (pid, p_name, new_price, float(p['mrp']), float(p['rating']), int(p['review_count']), p.get('image_url', ''), p_url, now_iso))
+            """, (pid, p_name, new_price, p['mrp'], p['rating'], p['review_count'], p.get('image_url', ''), p_url, now_iso))
 
             matched_sku_ids = set()
             if pid:
@@ -3156,13 +3659,6 @@ def api_amazon_upload_json():
         _record_amazon_snapshot_and_diff(conn, parsed_items, now_iso)
         conn.commit()
 
-    root_db = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "spicenest.db")
-    if os.path.exists(root_db) and os.path.abspath(root_db) != os.path.abspath(DB):
-        try:
-            import shutil
-            shutil.copy2(DB, root_db)
-        except Exception:
-            pass
 
     try:
         csv_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "amazon_catalog.csv")
@@ -3189,241 +3685,58 @@ def api_amazon_upload_json():
 # ===========================================================================
 @app.route("/api/jiomart/upload-json", methods=["POST", "OPTIONS"])
 def api_jiomart_upload_json():
-    """
-    1-Click JioMart Daily Catalog & Exact Price Importer:
-    Accepts downloaded JSON from browser console, extracts exact selling price,
-    MRP, ratings, reviews, Product ID, and updates all JioMart SKUs in Price Hub.
-    """
+    from jiomart_catalog import CatalogValidationError, init_catalog, parse_catalog, save_catalog
+
     if request.method == "OPTIONS":
-        resp = Response()
-        resp.headers["Access-Control-Allow-Origin"] = "*"
-        resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
-        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Accept"
-        return resp
+        return Response(status=204)
+    try:
+        upload = request.files.get("file")
+        data = json.load(upload) if upload is not None else json.loads(request.get_data())
+        rows = parse_catalog(data)
+    except CatalogValidationError as exc:
+        return jsonify(status="ERROR", message=str(exc), issues=exc.issues), 400
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        return jsonify(status="ERROR", message=str(exc)), 400
 
-    raw_data = None
-    if "file" in request.files:
-        f = request.files["file"]
-        if f and f.filename:
-            try:
-                raw_data = json.loads(f.read().decode("utf-8-sig"))
-            except Exception as e:
-                resp = jsonify({"status": "ERROR", "error": f"Invalid JSON file: {e}"})
-                resp.headers["Access-Control-Allow-Origin"] = "*"
-                return resp, 400
-    elif request.is_json:
-        raw_data = request.get_json(silent=True)
-    elif request.data:
-        try:
-            raw_data = json.loads(request.data.decode("utf-8"))
-        except Exception:
-            pass
+    if request.args.get("validate") == "1":
+        return jsonify(status="SUCCESS", total_items=len(rows))
 
-    if isinstance(raw_data, dict):
-        if "products" in raw_data and isinstance(raw_data["products"], list):
-            raw_data = raw_data["products"]
-        elif "catalog" in raw_data and isinstance(raw_data["catalog"], list):
-            raw_data = raw_data["catalog"]
-        elif "data" in raw_data and isinstance(raw_data["data"], list):
-            raw_data = raw_data["data"]
-        else:
-            raw_data = [raw_data]
+    with sqlite3.connect(DB) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        init_catalog(conn)
+        summary = save_catalog(conn, rows)
+    return jsonify(status="SUCCESS", total_items=len(rows),
+                   matched_skus=len(rows) - summary["pending_mapping"], sku_summary=summary)
 
-    if not raw_data or not isinstance(raw_data, list):
-        resp = jsonify({"status": "ERROR", "error": "No valid products JSON array received"})
-        resp.headers["Access-Control-Allow-Origin"] = "*"
-        return resp, 400
 
-    def parse_jiomart_item(it):
-        pid = it.get('id') or it.get('product_id') or ''
-        url = it.get('url') or it.get('product_url') or ''
-        img = it.get('img') or it.get('image_url') or ''
-        txt = it.get('text', '')
-        name = it.get('name') or it.get('title') or ''
-
-        if 'price' in it and name and it['price'] is not None:
-            try:
-                p_val = float(str(it['price']).replace('₹', '').replace(',', '').strip())
-            except Exception:
-                p_val = 150.0
-            try:
-                mrp_val = float(str(it.get('mrp', p_val)).replace('₹', '').replace(',', '').strip())
-            except Exception:
-                mrp_val = p_val
-            return {
-                'product_id': pid or re.sub(r'[^a-zA-Z0-9]+', '', name)[:16],
-                'name': name,
-                'price': p_val,
-                'mrp': mrp_val,
-                'rating': float(it.get('rating') or 4.3),
-                'review_count': int(it.get('review_count') or 30),
-                'product_url': url,
-                'image_url': img,
-                'in_stock': bool(it.get('in_stock', True))
-            }
-
-        parts = [p.strip() for p in txt.split('|') if p.strip()]
-        if not name:
-            name = parts[0] if parts else 'Spice Nest JioMart Product'
-
-        prices = [float(x.replace(',', '')) for x in re.findall(r'₹\s*([\d,]+(?:\.\d+)?)', txt)]
-        selling_price = prices[0] if len(prices) > 0 else 150.0
-        mrp = prices[1] if len(prices) > 1 else selling_price
-
-        if selling_price < 50.0:
-            selling_price = mrp if mrp >= 50.0 else 150.0
-
-        rating = 4.3
-        review_count = 30
-        for p in parts:
-            if re.match(r'^\d\.\d$', p):
-                try: rating = float(p)
-                except Exception: pass
-            m_rev = re.search(r'([\d,]+)\s*(?:Reviews|Ratings)', p, re.IGNORECASE)
-            if m_rev:
-                try: review_count = int(m_rev.group(1).replace(',', ''))
-                except Exception: pass
-
-        if not pid and url:
-            m_pid = re.search(r'-([a-zA-Z0-9]+-\d+)$', url) or re.search(r'/product/([a-zA-Z0-9_-]+)', url)
-            if m_pid:
-                pid = m_pid.group(1)
-        if not pid:
-            pid = re.sub(r'[^a-zA-Z0-9]+', '', name)[:16]
-
-        return {
-            'product_id': pid,
-            'name': name,
-            'price': selling_price,
-            'mrp': mrp,
-            'rating': rating,
-            'review_count': review_count,
-            'product_url': url,
-            'image_url': img,
-            'in_stock': True
-        }
-
-    parsed_items = [parse_jiomart_item(it) for it in raw_data if it]
-    if not parsed_items:
-        resp = jsonify({"status": "ERROR", "error": "No valid products found in JSON"})
-        resp.headers["Access-Control-Allow-Origin"] = "*"
-        return resp, 400
-
-    now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+@app.get("/jiomart-catalog")
+def jiomart_catalog_page():
+    from jiomart_catalog import read_catalog
 
     with sqlite3.connect(DB) as conn:
         conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
+        products = read_catalog(conn)
+    return render_template("jiomart_dashboard.html", products=products)
 
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS jiomart_catalog (
-                product_id TEXT PRIMARY KEY,
-                name TEXT,
-                price REAL,
-                mrp REAL,
-                rating REAL,
-                review_count INT,
-                in_stock INT,
-                image_url TEXT,
-                product_url TEXT,
-                last_seen TEXT
-            )
-        """)
 
-        jio_links = cur.execute("""
-            SELECT l.sku_id, l.url, s.name as sku_name, s.grams 
-            FROM links l 
-            JOIN sku s ON l.sku_id = s.id 
-            WHERE l.platform = 'JioMart'
-        """).fetchall()
+@app.post("/api/jiomart/sku-map/resolve")
+def resolve_jiomart_sku():
+    from jiomart_catalog import init_catalog
 
-        matched_count = 0
-
-        for p in parsed_items:
-            pid = str(p['product_id'])
-            new_price = float(p['price'])
-            p_name = p['name']
-            p_url = p.get('product_url', '')
-
-            cur.execute("""
-                INSERT INTO jiomart_catalog (product_id, name, price, mrp, rating, review_count, in_stock, image_url, product_url, last_seen)
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-                ON CONFLICT(product_id) DO UPDATE SET
-                    name=excluded.name,
-                    price=excluded.price,
-                    mrp=excluded.mrp,
-                    rating=excluded.rating,
-                    review_count=excluded.review_count,
-                    in_stock=excluded.in_stock,
-                    image_url=excluded.image_url,
-                    product_url=excluded.product_url,
-                    last_seen=excluded.last_seen
-            """, (pid, p_name, new_price, float(p['mrp']), float(p['rating']), int(p['review_count']), p.get('image_url', ''), p_url, now_iso))
-
-            matched_sku_ids = set()
-            if pid:
-                for jl in jio_links:
-                    if jl["url"] and pid in jl["url"]:
-                        matched_sku_ids.add(jl["sku_id"])
-            if p_url:
-                for jl in jio_links:
-                    if jl["url"] and (jl["url"] in p_url or p_url in jl["url"]):
-                        matched_sku_ids.add(jl["sku_id"])
-
-            if not matched_sku_ids:
-                p_lower = p_name.lower()
-                for jl in jio_links:
-                    s_lower = jl["sku_name"].lower()
-                    if "gochujang" in p_lower and "gochujang" in s_lower:
-                        matched_sku_ids.add(jl["sku_id"])
-                    elif "2x" in p_lower and "2x" in s_lower:
-                        matched_sku_ids.add(jl["sku_id"])
-                    elif "red" in p_lower and "red" in s_lower and ("chili" in p_lower or "chilli" in p_lower):
-                        matched_sku_ids.add(jl["sku_id"])
-                    elif "green" in p_lower and "green" in s_lower and "chilli" in p_lower:
-                        matched_sku_ids.add(jl["sku_id"])
-                    elif "ginger" in p_lower and "ginger" in s_lower:
-                        matched_sku_ids.add(jl["sku_id"])
-                    elif "garlic" in p_lower and "ginger" not in p_lower and "garlic" in s_lower and "ginger" not in s_lower:
-                        matched_sku_ids.add(jl["sku_id"])
-                    elif "jam" in p_lower and "jam" in s_lower:
-                        if ("1kg" in p_lower or "1 kg" in p_lower or "1000" in p_lower) and ("1 kg" in s_lower or "1000" in s_lower):
-                            matched_sku_ids.add(jl["sku_id"])
-                        elif ("370" in p_lower or "370g" in p_lower) and "370" in s_lower:
-                            matched_sku_ids.add(jl["sku_id"])
-
-            pass # Do not modify prices table on Main Price Hub
-
-        _record_amazon_snapshot_and_diff(conn, parsed_items, now_iso)
-        conn.commit()
-
-    root_db = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "spicenest.db")
-    if os.path.exists(root_db) and os.path.abspath(root_db) != os.path.abspath(DB):
-        try:
-            import shutil
-            shutil.copy2(DB, root_db)
-        except Exception:
-            pass
-
-    try:
-        csv_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jiomart_catalog.csv")
-        with open(csv_path, "w", newline="", encoding="utf-8") as f:
-            w = csv.writer(f)
-            w.writerow(["product_id", "name", "price", "mrp", "rating", "review_count", "in_stock", "image_url", "product_url"])
-            for p in parsed_items:
-                w.writerow([p["product_id"], p["name"], p["price"], p["mrp"], p["rating"], p["review_count"], True, p.get("image_url", ""), p.get("product_url", "")])
-    except Exception:
-        pass
-
-    resp = jsonify({
-        "status": "SUCCESS",
-        "message": f"Successfully synced {len(parsed_items)} JioMart products ({matched_count} Price Hub SKUs updated)!",
-        "total_items": len(parsed_items),
-        "matched_skus": matched_count
-    })
-    resp.headers["Access-Control-Allow-Origin"] = "*"
-    return resp
-
+    product_id = request.form.get("product_id", "").strip()
+    clean_sku = request.form.get("clean_sku", "").strip()
+    if not clean_sku or clean_sku.upper().startswith("UNKNOWN:") or len(clean_sku) > 300:
+        return jsonify(status="ERROR", message="Enter a valid Clean SKU"), 400
+    with sqlite3.connect(DB) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        init_catalog(conn)
+        if not conn.execute("SELECT 1 FROM jiomart_catalog WHERE product_id=?", (product_id,)).fetchone():
+            return jsonify(status="ERROR", message="Product not found"), 404
+        conn.execute("""
+            INSERT INTO jiomart_sku_map VALUES (?,?)
+            ON CONFLICT(product_id) DO UPDATE SET clean_sku=excluded.clean_sku
+        """, (product_id, clean_sku))
+    return redirect(url_for("jiomart_catalog_page"), code=303)
 
 
 # ===========================================================================
@@ -3498,7 +3811,11 @@ def api_jiomart_clear_catalog():
         resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
         return resp
     with sqlite3.connect(DB) as conn:
+        from jiomart_catalog import init_catalog
+        init_catalog(conn)
         conn.execute("DELETE FROM jiomart_catalog")
+        conn.execute("DELETE FROM jiomart_price_history")
+        conn.execute("DELETE FROM jiomart_sku_map")
         conn.commit()
     csv_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jiomart_catalog.csv")
     if os.path.exists(csv_path):
@@ -4166,8 +4483,11 @@ PAGE = """<!doctype html>
     .tag-jiomart { color: #32d0ff; }
     .tag-shopsy { color: #c084fc; }
   </style>
+  <link rel="stylesheet" href="/static/css/spicenest-pro.css">
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
 </head>
 <body>
+  {% include "_compare_nav.html" %}
 
   <!-- Header -->
   <header>
@@ -4178,32 +4498,25 @@ PAGE = """<!doctype html>
         <div class="subtitle">Multi-Platform Price Monitoring & Competitor Intelligence Engine</div>
       </div>
     </div>
-    <div style="display:flex; gap:10px; align-items:center;">
+    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
       <a href="/clv" class="btn accent" style="padding: 8px 16px; font-weight: 700; text-decoration: none;">
         📈 Customer CLV
-      </a>
-      <a href="/flipkart-seller" class="btn" style="background: #2874f0; color: #fff; padding: 8px 16px; font-weight: 700; text-decoration: none;">
-        🛒 Flipkart Seller P&L
-      </a>
-      <a href="/meesho-catalog" class="btn" style="background: #e11d48; color: #fff; padding: 8px 16px; font-weight: 700; text-decoration: none;">
-        🌸 Meesho Catalog
-      </a>
-      <a href="/amazon-seller" class="btn" style="background: #f59e0b; color: #111827; padding: 8px 16px; font-weight: 700; text-decoration: none;">
-        🟠 Amazon Catalog
       </a>
       <a href="/monitor" class="btn" style="background: #0ea5e9; color: #fff; padding: 8px 16px; font-weight: 700; text-decoration: none;">
         🩺 Bot Monitor
       </a>
+      {% if is_admin %}
       <form method="post" action="/check" style="display:inline">
         <button class="primary" {% if state.running %}disabled{% endif %}>
           {% if state.running %}⏳ Running Scan...{% else %}🔄 Scan All Now (Manual){% endif %}
         </button>
       </form>
       <form method="post" action="/api/sync_to_github" style="display:inline">
-        <button type="submit" class="btn" style="background: #0284c7; color: #fff; border: 1px solid #38bdf8; padding: 8px 16px; font-weight: 700; border-radius: 8px; cursor: pointer;" title="Naye SKUs ya updates ko instant GitHub public link par bhejein">
+        <button type="submit" class="btn" style="background: #0284c7; color: #fff; border: 1px solid #38bdf8; padding: 8px 16px; font-weight: 700; border-radius: 8px; cursor: pointer;" title="Push latest updates to GitHub Pages">
           🚀 Sync To GitHub
         </button>
       </form>
+      {% endif %}
     </div>
   </header>
 
@@ -4222,7 +4535,7 @@ PAGE = """<!doctype html>
         <b>Next Randomized Auto-Check:</b> {{ state.next }}
       </span>
       <div style="font-size: 12px; color: var(--text-muted); margin-top: 3px;">
-        Fixed time par bot nahi chalta. Har 24h me random time + 3-8s human jitter delay se portals aapko block nahi kar sakte.
+        Automated checks run on a randomized 24-hour schedule with 3–8s human jitter delays to prevent portal rate-limiting.
       </div>
     </div>
     <div style="font-size: 12px; color: #94a3b8;">
@@ -4230,6 +4543,7 @@ PAGE = """<!doctype html>
     </div>
   </div>
 
+{% if is_admin %}
   <!-- SECTION: 🔍 Competitor Live Spy & Action Advice Card -->
   <div class="card" style="border: 1px solid rgba(139, 92, 246, 0.35); background: linear-gradient(180deg, #131b2e 0%, #111827 100%);">
     <div class="card-title">
@@ -4244,7 +4558,7 @@ PAGE = """<!doctype html>
     <div class="spy-grid">
       <div class="input-group">
         <label class="input-label">Competitor Product Link</label>
-        <input type="text" id="compUrl" placeholder="https://www.flipkart.com/... ya Amazon / Meesho link paste karein">
+        <input type="text" id="compUrl" placeholder="Paste any Flipkart, Amazon, or Meesho product URL...">
       </div>
       <div class="input-group">
         <label class="input-label">Compare With Your Spice Nest SKU</label>
@@ -4321,6 +4635,7 @@ PAGE = """<!doctype html>
     </div>
   </div>
 
+{% endif %}
   <!-- SECTION: 📋 Competitor Watchlist Table -->
   {% if competitors %}
   <div class="card">
@@ -4340,7 +4655,9 @@ PAGE = """<!doctype html>
             <th>Rating & Est. Orders</th>
             <th>Stock Status</th>
             <th>Compared SKU</th>
+            {% if is_admin %}
             <th style="text-align: right;">Actions</th>
+            {% endif %}
           </tr>
         </thead>
         <tbody>
@@ -4374,16 +4691,18 @@ PAGE = """<!doctype html>
             <td>
               <span style="font-size: 12px; color:#e2e8f0;">{{ c.sku_name or 'All SKUs' }}</span>
             </td>
+            {% if is_admin %}
             <td style="text-align: right;">
               <div class="row-actions" style="justify-content: flex-end;">
                 <form method="post" action="/competitor/refresh/{{ c.id }}" style="display:inline" title="Refresh competitor price & stock">
                   <button class="sm">🔄</button>
                 </form>
-                <form method="post" action="/competitor/delete/{{ c.id }}" style="display:inline" onsubmit="return confirm('Is competitor ko delete karein?')">
+                <form method="post" action="/competitor/delete/{{ c.id }}" style="display:inline" onsubmit="return confirm('Delete this competitor?')">
                   <button class="danger sm">✕</button>
                 </form>
               </div>
             </td>
+            {% endif %}
           </tr>
           {% endfor %}
         </tbody>
@@ -4393,11 +4712,12 @@ PAGE = """<!doctype html>
   {% endif %}
 
   <!-- SECTION: ➕ SKU Add/Edit Form Card -->
+  {% if is_admin %}
   <div class="card">
     <div class="card-title">
-      <span>➕ Naya SKU / Link Add Karo</span>
+      <span>➕ Add New SKU &amp; Marketplace Links</span>
       <span style="font-size: 12px; font-weight: normal; color: var(--text-muted);">
-        Tip: Direct link paste karenge toh portal aur product details auto-detect ho jayenge!
+        Tip: Paste a direct product URL to auto-detect the marketplace and product details.
       </span>
     </div>
 
@@ -4409,22 +4729,22 @@ PAGE = """<!doctype html>
       <div class="form-grid">
         <div class="input-group">
           <label class="input-label">Product / SKU Naam</label>
-          <input name="name" id="skuName" placeholder="Jaise: Spice Nest Gochujang Korean Chilli Paste" required oninput="handleNameInput(this)">
+          <input name="name" id="skuName" placeholder="e.g. Spice Nest Gochujang Korean Chilli Paste" required oninput="handleNameInput(this)">
         </div>
         <div class="input-group">
           <label class="input-label">Pack Weight (Grams)</label>
-          <input name="grams" id="skuGrams" placeholder="Jaise: 170" type="number" step="any">
+          <input name="grams" id="skuGrams" placeholder="e.g. 170" type="number" step="any">
         </div>
       </div>
 
-      <div class="input-label" style="margin-bottom: 6px;">Portal Links (Jo portal ka link ho bas wahi dalein, baaki khali chhod sakte hain):</div>
+      <div class="input-label" style="margin-bottom: 6px;">Marketplace Links (enter available links; leave others blank):</div>
       <div class="platform-links-grid">
         {% for p in platforms %}
         <div class="input-group">
           <label class="input-label">
             <span class="tag-{{ p|lower }}">●</span> {{ p }} Link
           </label>
-          <input name="{{ p }}" id="link_{{ p }}" placeholder="{{ p }} link paste karein" onpaste="handleLinkPaste(event, '{{ p }}')">
+          <input name="{{ p }}" id="link_{{ p }}" placeholder="Paste {{ p }} product URL" onpaste="handleLinkPaste(event, '{{ p }}')">
         </div>
         {% endfor %}
       </div>
@@ -4444,12 +4764,13 @@ PAGE = """<!doctype html>
       <a class="btn sm" href="/export.csv">📥 Download CSV Template</a>
     </div>
   </div>
+  {% endif %}
 
   <!-- SECTION: 🚨 Deactivated & Missing Listings Alert Card -->
   <div class="card" style="border: 1px solid rgba(239, 68, 68, 0.45); background: linear-gradient(180deg, #181124 0%, #111827 100%);">
     <div class="card-title">
       <span style="display:flex; align-items:center; gap:8px;">
-        <span style="font-size: 20px;">🚨</span> Deactivated / Missing Listings (Portal Se Hat Gaye Ya Out of Stock)
+        <span style="font-size: 20px;">🚨</span> Deactivated / Missing Listings (Out of Stock or Removed)
       </span>
       {% if deactivated_listings %}
       <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); padding: 4px 10px; border-radius: 20px; font-weight: 700; font-size: 12px;">
@@ -4532,7 +4853,7 @@ PAGE = """<!doctype html>
         <input 
           type="text" 
           id="productSearchInput" 
-          placeholder="Product search karein (e.g. Chilli Oil, Jam, Garlic, 120g, Gochujang)..." 
+          placeholder="Search products (e.g. Chilli Oil, Jam, Garlic, 120g, Gochujang)..."
           oninput="applyPortalFilter()"
           autocomplete="off"
         >
@@ -4541,7 +4862,7 @@ PAGE = """<!doctype html>
           type="button" 
           class="search-clear-btn" 
           onclick="clearProductSearch()" 
-          title="Search clear karein"
+          title="Clear search"
         >✕</button>
       </div>
 
@@ -4554,7 +4875,7 @@ PAGE = """<!doctype html>
           onclick="resetAllTableFilters()" 
           id="resetFiltersBtn" 
           style="display: none; font-size: 11px; background: transparent; border: 1px solid var(--border); color: var(--text-muted); padding: 5px 10px; border-radius: 6px; cursor: pointer;" 
-          title="Search aur Portal filter reset karein"
+          title="Reset search and portal filters"
         >
           ↺ Reset
         </button>
@@ -4586,7 +4907,9 @@ PAGE = """<!doctype html>
             {% for p in platforms %}
             <th class="col-{{ p }}">{{ p }}</th>
             {% endfor %}
+            {% if is_admin %}
             <th style="text-align: right; width: 140px;">Actions</th>
+            {% endif %}
           </tr>
         </thead>
         <tbody>
@@ -4645,22 +4968,24 @@ PAGE = """<!doctype html>
             </td>
             {% endfor %}
 
+            {% if is_admin %}
             <td style="text-align: right;">
               <div class="row-actions" style="justify-content: flex-end;">
-                <form method="post" action="/sku/check/{{ s.id }}" style="display:inline" title="Is SKU ka price abhi refresh karo">
+                <form method="post" action="/sku/check/{{ s.id }}" style="display:inline" title="Refresh price for this SKU">
                   <button class="sm">🔄</button>
                 </form>
                 <button type="button" class="sm" onclick='editSku({{ s|tojson }})'>Edit</button>
-                <form method="post" action="/sku/delete/{{ s.id }}" style="display:inline" onsubmit="return confirm('Kya aap is SKU ko delete karna chahte hain?')">
+                <form method="post" action="/sku/delete/{{ s.id }}" style="display:inline" onsubmit="return confirm('Are you sure you want to delete this SKU?')">
                   <button class="danger sm">✕</button>
                 </form>
               </div>
             </td>
+            {% endif %}
           </tr>
           {% else %}
           <tr>
-            <td colspan="{{ platforms|length + 2 }}" style="text-align:center; padding: 32px; color: var(--text-muted);">
-              Abhi koi SKU nahi hai. Upar wale form me Flipkart/Amazon link paste karein aur Save karein.
+            <td colspan="{{ platforms|length + (2 if is_admin else 1) }}" style="text-align:center; padding: 32px; color: var(--text-muted);">
+              No SKUs available yet.{% if is_admin %} Paste a product URL above and click Save.{% endif %}
             </td>
           </tr>
           {% endfor %}
@@ -4695,11 +5020,11 @@ PAGE = """<!doctype html>
     window.PRICE_HISTORY = {{ history_map|tojson }};
   </script>
 
-  {% raw %}
   <script>
     const PLATFORMS = ["Flipkart", "Amazon", "Meesho", "Blinkit", "JioMart", "Shopsy"];
     let chartInstance = null;
     let currentFilter = 'all';
+    {% if is_admin %}
     let lastAnalyzedComp = null;
 
     // --- Competitor Spy Logic ---
@@ -4707,7 +5032,7 @@ PAGE = """<!doctype html>
       const url = document.getElementById('compUrl').value.trim();
       const skuId = document.getElementById('compTargetSku').value;
       if (!url) {
-        alert('Pehle Competitor ka link paste karein!');
+        alert('Please paste a competitor product URL first.');
         return;
       }
 
@@ -4811,6 +5136,7 @@ PAGE = """<!doctype html>
         alert('Save error: ' + e);
       }
     }
+    {% endif %}
 
     // Filter & Search Logic
     function setPortalFilter(portal, btn) {
@@ -4909,9 +5235,9 @@ PAGE = """<!doctype html>
           noMatchRow.innerHTML = `
             <td colspan="10" style="text-align: center; padding: 36px 20px; color: #94a3b8;">
               <div style="font-size: 24px; margin-bottom: 8px;">🔍</div>
-              <div style="font-size: 14px; font-weight: 600; color: #e2e8f0; margin-bottom: 4px;">Koi product match nahi hua</div>
-              <div style="font-size: 12px; margin-bottom: 12px;">"<b>${query}</b>" ke liye koi result nahi mila.</div>
-              <button type="button" onclick="clearProductSearch()" style="background: var(--accent-blue); color: white; border: none; padding: 6px 14px; border-radius: 6px; font-size: 12px; cursor: pointer; font-weight: 600;">Search Reset Karein</button>
+              <div style="font-size: 14px; font-weight: 600; color: #e2e8f0; margin-bottom: 4px;">No matching products found</div>
+              <div style="font-size: 12px; margin-bottom: 12px;">No results matched "<b>${query}</b>".</div>
+              <button type="button" onclick="clearProductSearch()" style="background: var(--accent-blue); color: white; border: none; padding: 6px 14px; border-radius: 6px; font-size: 12px; cursor: pointer; font-weight: 600;">Reset Search</button>
             </td>
           `;
           document.querySelector('#skuTable tbody').appendChild(noMatchRow);
@@ -4937,6 +5263,7 @@ PAGE = """<!doctype html>
       }
     }
 
+    {% if is_admin %}
     // 1-Click Flipkart JSON File Upload Handler
     function handleFlipkartJsonUpload(input) {
       if (!input.files || !input.files[0]) return;
@@ -5060,6 +5387,7 @@ PAGE = """<!doctype html>
         alert('Upload failed: ' + err);
       });
     }
+    {% endif %}
 
     // Keyboard shortcuts: '/' to search, 'Esc' to clear
     document.addEventListener('keydown', function(e) {
@@ -5074,6 +5402,7 @@ PAGE = """<!doctype html>
       }
     });
 
+    {% if is_admin %}
     // Auto-detect URL input
     async function handleNameInput(input) {
       const val = input.value.trim();
@@ -5154,6 +5483,7 @@ PAGE = """<!doctype html>
       document.getElementById('skuId').value = '';
       document.getElementById('autoHint').style.display = 'none';
     }
+    {% endif %}
 
     async function loadChart() {
       const sid = document.getElementById('skuSelect').value;
@@ -5255,7 +5585,6 @@ PAGE = """<!doctype html>
 
     loadChart();
   </script>
-  {% endraw %}
   {% include '_gemini_widget.html' %}
   {% if state.running %}
   <script>setTimeout(() => location.reload(), 4000);</script>
@@ -5333,30 +5662,73 @@ def api_gemini_chat():
 
         # Live business context from DB
         db_context = ""
+        db_context = ""
         try:
+            import re as _re
+            tokens = [t for t in _re.findall(r"[a-zA-Z0-9]+", user_prompt.lower()) if len(t) >= 3]
             with db() as c:
+                # 1. Cross-platform prices from sku + prices
                 rows = c.execute("""
                     SELECT s.name, s.grams, p.platform, p.price
                     FROM sku s
                     LEFT JOIN prices p ON p.id = (
                         SELECT id FROM prices WHERE sku_id = s.id AND price IS NOT NULL ORDER BY id DESC LIMIT 1
                     )
-                    ORDER BY s.name LIMIT 15
+                    ORDER BY s.name LIMIT 30
                 """).fetchall()
-                if rows:
+                matched_rows = [
+                    r for r in rows
+                    if tokens and any(t in (r["name"] or "").lower() for t in tokens)
+                ] or rows[:15]
+                parts_ctx = []
+                if matched_rows:
                     summary = [
                         f"{r['name']} ({int(r['grams']) if r['grams'] else ''}g: ₹{int(r['price']) if r['price'] else 'N/A'} on {r['platform'] or 'N/A'})"
-                        for r in rows
+                        for r in matched_rows
                     ]
-                    db_context = "Spice Nest Live Catalog: " + "; ".join(summary) + "."
+                    parts_ctx.append("Cross-Platform Prices: " + "; ".join(summary))
+
+                # 2. Live Flipkart Seller Listings + Clean SKU
+                try:
+                    fk_rows = c.execute("""
+                        SELECT l.seller_sku_id, l.product_title, m.clean_sku, l.mrp, l.selling_price, l.bank_settlement, l.listing_status
+                        FROM flipkart_seller_listings l
+                        LEFT JOIN sku_map m ON m.raw_sku = l.seller_sku_id AND m.product_name = l.product_title
+                        WHERE l.is_current=1
+                        ORDER BY l.updated_at DESC LIMIT 200
+                    """).fetchall()
+                    fk_matched = [
+                        r for r in fk_rows
+                        if tokens and any(
+                            t in f"{r['clean_sku'] or ''} {r['product_title'] or ''} {r['seller_sku_id'] or ''}".lower()
+                            for t in tokens
+                        )
+                    ][:10]
+                    if fk_matched:
+                        fk_summary = [
+                            f"{r['clean_sku'] or r['seller_sku_id']} | MRP ₹{int(r['mrp'] or 0)} | Sell ₹{int(r['selling_price'] or 0)} | Settlement ₹{int(r['bank_settlement'] or 0)} ({r['listing_status']})"
+                            for r in fk_matched
+                        ]
+                        parts_ctx.append("Flipkart Seller Listings: " + "; ".join(fk_summary))
+                except Exception:
+                    pass
+
+                if parts_ctx:
+                    db_context = "\n\nLIVE DATABASE DATA:\n" + "\n".join(parts_ctx)
         except Exception:
             pass
 
         system_instruction = (
-            "You are Spice Nest AI, a helpful, practical business assistant for Spice Nest Hub e-commerce operations "
-            "(Flipkart, Meesho, Amazon, JioMart, Blinkit). Help with pricing strategies, high-converting titles, "
-            "descriptions, margins, and competitor insights. Reply clearly and concisely in Hinglish/Hindi/English "
-            "matching the user's language. "
+            "You are Spice Nest AI, a senior e-commerce pricing & operations analyst for Spice Nest "
+            "(Amazon, Flipkart, Meesho, JioMart, Blinkit).\n"
+            "RESPONSE RULES:\n"
+            "- NEVER start with 'Hello! Main hoon Spice Nest AI...' or generic filler. Start directly with the answer.\n"
+            "- Always prioritize and cite the LIVE DATABASE DATA below (exact SKUs, MRP, Selling Price, Bank Settlement, Platform) when relevant.\n"
+            "- Use a crisp, professional executive format:\n"
+            "  1. **Direct Answer** (1-2 lines)\n"
+            "  2. **Data Breakdown** (clean Markdown table or tight bullet points with exact ₹ numbers)\n"
+            "  3. **Actionable Recommendation** (1-2 concrete steps)\n"
+            "- Match the user's language (clean English or crisp Hinglish) without being chatty."
             f"{db_context}"
         )
 
@@ -5385,7 +5757,7 @@ def api_gemini_chat():
                 "system_instruction": {"parts": [{"text": system_instruction}]},
                 "contents": contents,
                 "generationConfig": {
-                    "temperature": 0.7,
+                    "temperature": 0.3,
                     "maxOutputTokens": 1024,
                 },
             }
@@ -5564,7 +5936,7 @@ def monitor_dashboard():
     # Live Gemini API health check
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_health = {"status": "ERROR", "detail": "GEMINI_API_KEY not set"}
-    if gemini_key:
+    if _is_admin() and gemini_key:
         try:
             import urllib.request
             import json as _json
@@ -5580,13 +5952,15 @@ def monitor_dashboard():
         except Exception as exc:
             gemini_health = {"status": "ERROR", "detail": str(exc)}
 
-    logs = cur.execute(
-        "SELECT run_at, platform, status, detail FROM automation_runs ORDER BY id DESC LIMIT 30"
-    ).fetchall()
-    try:
-        bot_progress = [dict(r) for r in cur.execute("SELECT * FROM bot_progress ORDER BY updated_at DESC").fetchall()]
-    except sqlite3.OperationalError:
-        bot_progress = []
+    logs, bot_progress = [], []
+    if _is_admin():
+        logs = cur.execute(
+            "SELECT run_at, platform, status, detail FROM automation_runs ORDER BY id DESC LIMIT 30"
+        ).fetchall()
+        try:
+            bot_progress = [dict(r) for r in cur.execute("SELECT * FROM bot_progress ORDER BY updated_at DESC").fetchall()]
+        except sqlite3.OperationalError:
+            bot_progress = []
     conn.close()
     return render_template(
         "monitor_dashboard.html",
@@ -5599,8 +5973,345 @@ def monitor_dashboard():
     )
 
 
+# --- Spice Nest Hub 2.0 Modular Blueprints (Optional: set SPICE_NEST_V2_ENABLED=1 to enable) ---
+prepare_inventory(DB)
+app.config["DB_PATH"] = DB
+app.secret_key = os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32)
+app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_HTTPONLY=True)
+
+_AUTOMATION_ROUTES = {
+    "/api/flipkart/upload-json", "/api/meesho/upload-json", "/api/amazon/upload-json",
+    "/api/amazon/watchlist/check", "/api/bot/progress",
+}
+
+
+# Protect all URL aliases of each download, including HEAD requests.
+_ADMIN_READ_ENDPOINTS = {
+    "export", "clv_export", "flipkart_export", "meesho_export",
+    "api_flipkart_sku_map_export", "api_amazon_sku_map_export",
+    "download_flipkart_catalog_json", "download_meesho_catalog_json",
+    "download_meesho_tracker_excel", "api_buyer_monitor_export_csv",
+    "api_buyer_monitor_export_history_csv", "api_bot_progress_get",
+}
+
+
+@app.after_request
+def prevent_admin_cache(response):
+    if response.mimetype == "text/html" or "Content-Disposition" in response.headers or request.endpoint in _ADMIN_READ_ENDPOINTS:
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+    return response
+
+
+@app.before_request
+def authorize_changes():
+    if request.endpoint in _ADMIN_READ_ENDPOINTS and request.method in {"GET", "HEAD"}:
+        if not _is_admin():
+            return jsonify(status="ERROR", message="Admin login required"), 403
+        return
+    if request.method in ("GET", "HEAD", "OPTIONS") or not request.endpoint:
+        return
+    if request.blueprint or request.endpoint in {"admin_uploads_page", "api_gemini_chat"}:
+        return
+    token = os.environ.get("SPICE_NEST_AUTOMATION_TOKEN", "").strip()
+    if request.path in _AUTOMATION_ROUTES and token and secrets.compare_digest(
+        request.headers.get("Authorization", "").encode(), ("Bearer " + token).encode()
+    ):
+        return
+    if not _is_admin():
+        return jsonify(status="ERROR", message="Admin login required"), 403
+    if request.headers.get("Sec-Fetch-Site") == "cross-site" or (
+        request.origin and urllib.parse.urlsplit(request.origin).netloc != request.host
+    ):
+        return jsonify(status="ERROR", message="Cross-origin change rejected"), 403
+
+
+if os.environ.get("SPICE_NEST_V2_ENABLED", "0") == "1":
+    try:
+        from db_migrations import run_migrations as _run_v2_migrations
+        from auth import auth_bp as _auth_bp
+        from decisions import decisions_bp as _decisions_bp
+        from analytics import analytics_bp as _analytics_bp
+        from reports import reports_bp as _reports_bp
+
+        app.register_blueprint(_auth_bp)
+        app.register_blueprint(_decisions_bp)
+        app.register_blueprint(_analytics_bp)
+        app.register_blueprint(_reports_bp)
+        _run_v2_migrations(DB)
+    except Exception as _v2_err:
+        print(f"Warning: Spice Nest 2.0 blueprint init failed: {_v2_err}")
+
+
+@app.get("/health")
+def health_check():
+    return jsonify({"status": "OK", "service": "spice-nest-hub"})
+
+
+def _build_platform_comparison():
+    """Join uploaded marketplace listings by normalized Clean SKU."""
+    import sku_cleaner
+    from jiomart_catalog import read_catalog
+
+    groups = {}
+
+    def _norm_part(part: str) -> str:
+        # Ignore extra spaces, hyphens, and case so "Garlic Pickle - 200g" == "Garlic Pickle-200g"
+        return "".join(ch for ch in (part or "").lower() if ch.isalnum())
+
+    def _norm_key(clean_sku: str) -> str:
+        # Order-independent exact combo key: "A + B" == "B + A", never mixes with "A" or "A + B + C"
+        parts = [_norm_part(p) for p in (clean_sku or "").split("+") if _norm_part(p)]
+        return "+".join(sorted(parts))
+
+    def _ensure_group(clean_sku: str):
+        k = _norm_key(clean_sku)
+        if k not in groups:
+            groups[k] = {
+                "clean_sku": clean_sku.strip(),
+                "flipkart": [],
+                "meesho": [],
+                "amazon": [],
+                "jiomart": [],
+            }
+        return groups[k]
+
+    with sqlite3.connect(DB) as conn:
+        from meesho_catalog_sync import install_meesho_views
+        install_meesho_views(conn)
+        conn.row_factory = sqlite3.Row
+        sku_cleaner.ensure_sku_map_table(conn)
+
+        # 1. Flipkart Seller Listings
+        try:
+            import urllib.parse as _up
+            for r in conn.execute(
+                """
+                SELECT l.seller_sku_id, l.listing_id, l.product_title, l.listing_status, l.mrp,
+                       l.selling_price, l.prev_selling_price, l.bank_settlement, l.new_final_price, l.new_settlement,
+                       m.clean_sku
+                FROM flipkart_seller_listings l
+                INNER JOIN sku_map m
+                  ON m.raw_sku = l.seller_sku_id AND m.product_name = l.product_title
+                WHERE l.is_current=1 AND m.clean_sku IS NOT NULL AND m.clean_sku != '' AND m.clean_sku NOT LIKE 'UNKNOWN:%'
+                """
+            ).fetchall():
+                d = dict(r)
+                lid = (d.get("listing_id") or "").strip()
+                if lid.startswith("LST") and len(lid) >= 19:
+                    pid = lid[3:19]
+                    d["flipkart_url"] = f"https://www.flipkart.com/product/p/itme?pid={pid}&lid={lid}"
+                elif lid:
+                    d["flipkart_url"] = f"https://www.flipkart.com/product/p/itme?pid={lid}"
+                else:
+                    q = _up.quote_plus((d.get("product_title") or d.get("seller_sku_id") or "")[:70])
+                    d["flipkart_url"] = f"https://www.flipkart.com/search?q={q}"
+                g = _ensure_group(r["clean_sku"])
+                g["flipkart"].append(d)
+        except sqlite3.OperationalError:
+            pass
+
+        # 2. Meesho Active Catalog
+        try:
+            for r in conn.execute(
+                """
+                SELECT l.product_id, l.name, l.price, l.mrp, l.prev_price, l.product_url, m.clean_sku
+                FROM verified_meesho_public_catalog l
+                INNER JOIN sku_map m
+                  ON m.raw_sku = l.product_id AND m.product_name = l.name
+                WHERE l.in_stock = 1
+                  AND m.clean_sku IS NOT NULL AND m.clean_sku != '' AND m.clean_sku NOT LIKE 'UNKNOWN:%'
+                """
+            ).fetchall():
+                g = _ensure_group(r["clean_sku"])
+                g["meesho"].append(dict(r))
+        except sqlite3.OperationalError:
+            pass
+
+        # 3. Amazon Seller Inventory
+        try:
+            for r in conn.execute(
+                """
+                SELECT l.sku, l.asin, l.price, l.prev_price, l.business_price, l.quantity, m.clean_sku
+                FROM amazon_seller_listings l
+                INNER JOIN sku_map m
+                  ON m.raw_sku = l.sku AND m.product_name = l.sku
+                WHERE l.is_current=1 AND m.clean_sku IS NOT NULL AND m.clean_sku != '' AND m.clean_sku NOT LIKE 'UNKNOWN:%'
+                """
+            ).fetchall():
+                g = _ensure_group(r["clean_sku"])
+                g["amazon"].append(dict(r))
+        except sqlite3.OperationalError:
+            pass
+
+        for product in read_catalog(conn):
+            if product["clean_sku"]:
+                _ensure_group(product["clean_sku"])["jiomart"].append(product)
+
+        # Use recorded marketplace prices before seller uploads started.
+        history = {}
+        for platform, date_field in (("meesho", "scraped_at"), ("amazon", "snapshot_date"),
+                                     ("flipkart", "snapshot_date")):
+            table = platform + "_snapshots"
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
+                if platform == "meesho":
+                    table = "verified_meesho_snapshots"
+                for pid, day, price in conn.execute(
+                    f"SELECT product_id, substr({date_field},1,10), price FROM {table} "
+                    f"WHERE price > 0 AND {date_field} IS NOT NULL ORDER BY id"
+                ):
+                    history.setdefault((platform, pid), {})[day] = price
+        seller_history = {}
+        for platform, sku, day, price in conn.execute(
+            "SELECT platform, sku, day, price FROM hub_price_history ORDER BY day DESC"
+        ):
+            seller_history.setdefault((platform, sku), {})[day] = price
+
+    rows = []
+    for g in groups.values():
+        for platform, key in (("flipkart", "seller_sku_id"), ("amazon", "sku"), ("meesho", "product_id")):
+            for item in g[platform]:
+                pid = item.get("product_id") or item.get("asin") or item.get("listing_id") or ""
+                if platform == "flipkart" and pid.startswith("LST"):
+                    pid = pid[3:19]
+                daily = {**history.get((platform, pid), {}), **seller_history.get((platform, item[key]), {})}
+                item["history"] = sorted(daily.items(), reverse=True)
+                if platform == "meesho" and not re.match(r"^https?://", item["product_url"] or "", re.I):
+                    item["product_url"] = ""
+        fk_prices = [
+            float(x["new_final_price"]) if x.get("new_final_price") is not None else float(x["selling_price"])
+            for x in g["flipkart"]
+            if (x.get("new_final_price") is not None or x.get("selling_price") is not None)
+        ]
+        ms_prices = [float(x["price"]) for x in g["meesho"] if x.get("price") is not None]
+        az_prices = [float(x["price"]) for x in g["amazon"] if x.get("price") is not None]
+
+        jm_prices = [item["price"] for item in g["jiomart"]
+                     if item["price"] is not None and item["in_stock"] != 0]
+
+        all_p = []
+        if fk_prices:
+            all_p.append(("Flipkart", min(fk_prices)))
+        if ms_prices:
+            all_p.append(("Meesho", min(ms_prices)))
+        if az_prices:
+            all_p.append(("Amazon", min(az_prices)))
+        if jm_prices:
+            all_p.append(("JioMart", min(jm_prices)))
+
+        platforms_count = len(all_p)
+        min_p = min(all_p, key=lambda t: t[1]) if all_p else None
+        max_p = max(all_p, key=lambda t: t[1]) if all_p else None
+        spread = round(max_p[1] - min_p[1], 1) if (min_p and max_p and len(all_p) >= 2) else 0.0
+
+        rows.append(
+            {
+                "clean_sku": g["clean_sku"],
+                "flipkart": g["flipkart"],
+                "meesho": g["meesho"],
+                "amazon": g["amazon"],
+                "jiomart": g["jiomart"],
+                "platforms_count": platforms_count,
+                "lowest_platform": min_p[0] if min_p else None,
+                "lowest_price": min_p[1] if min_p else None,
+                "highest_platform": max_p[0] if max_p else None,
+                "highest_price": max_p[1] if max_p else None,
+                "spread": spread,
+            }
+        )
+
+    rows.sort(key=lambda r: (-r["platforms_count"], r["clean_sku"].lower()))
+    return rows
+
+
+def _is_admin():
+    return bool(session.get("is_admin") and os.environ.get("SPICE_NEST_ADMIN_PIN", "").strip()
+                and os.environ.get("FLASK_SECRET_KEY"))
+
+
+@app.context_processor
+def inject_admin_mode():
+    return {"is_admin": _is_admin()}
+
+
+@app.route("/admin-uploads", methods=["GET", "POST"])
+def admin_uploads_page():
+    admin_pin = os.environ.get("SPICE_NEST_ADMIN_PIN", "").strip()
+    if not admin_pin or not os.environ.get("FLASK_SECRET_KEY"):
+        return render_template("admin_uploads.html", is_admin=False,
+                               error="Set SPICE_NEST_ADMIN_PIN and FLASK_SECRET_KEY to enable admin access."), 503
+    error = ""
+    if request.method == "POST":
+        entered = (request.form.get("pin") or "").strip()
+        if secrets.compare_digest(entered.encode(), admin_pin.encode()):
+            session["is_admin"] = True
+            return redirect("/admin-uploads")
+        error = "Wrong Admin PIN. Please try again."
+    return render_template("admin_uploads.html", is_admin=_is_admin(), error=error)
+
+
+@app.get("/admin-logout")
+def admin_logout():
+    session.clear()
+    return redirect("/")
+
+
+@app.get("/")
+@app.get("/compare")
+def compare_hub_page():
+    rows = _build_platform_comparison()
+    fk_listings = sum(len(r["flipkart"]) for r in rows)
+    fk_discounted = sum(1 for r in rows for x in r["flipkart"] if x.get("new_final_price") is not None and x.get("selling_price") is not None and 0 <= x["new_final_price"] < x["selling_price"])
+    az_listings = sum(len(r["amazon"]) for r in rows)
+    az_in_stock = sum(1 for r in rows for x in r["amazon"] if (x.get("quantity") or 0) > 0)
+    summary = {
+        "total_clean_skus": len(rows),
+        "all_four": sum(r["platforms_count"] == 4 for r in rows),
+        "jiomart_listings": sum(len(r["jiomart"]) for r in rows),
+        "jiomart_skus": sum(bool(r["jiomart"]) for r in rows),
+        "all_three": sum(1 for r in rows if r["platforms_count"] == 3),
+        "two_platforms": sum(1 for r in rows if r["platforms_count"] == 2),
+        "one_platform": sum(1 for r in rows if r["platforms_count"] == 1),
+        "flipkart_skus": sum(1 for r in rows if r["flipkart"]),
+        "flipkart_listings": fk_listings,
+        "flipkart_discounted": fk_discounted,
+        "flipkart_regular": fk_listings - fk_discounted,
+        "meesho_skus": sum(1 for r in rows if r["meesho"]),
+        "meesho_listings": sum(len(r["meesho"]) for r in rows),
+        "amazon_skus": sum(1 for r in rows if r["amazon"]),
+        "amazon_listings": az_listings,
+        "amazon_in_stock": az_in_stock,
+        "amazon_out_of_stock": sum(1 for r in rows for x in r["amazon"] if x.get("quantity") == 0),
+    }
+    return render_template("compare_hub.html", rows=rows, summary=summary,
+                           snapshot_time=now() if request.environ.get("hub.static_export") else None,
+                           snapshot_css=request.environ.get("hub.static_export"))
+
+
+@app.get("/api/compare")
+def api_compare_hub():
+    q = (request.args.get("q") or "").strip().lower()
+    rows = _build_platform_comparison()
+    if q:
+        rows = [r for r in rows if q in r["clean_sku"].lower()]
+    return jsonify({"status": "SUCCESS", "total": len(rows), "items": rows})
+
+
+@app.get("/ready")
+def readiness_check():
+    try:
+        with sqlite3.connect(DB) as c:
+            c.execute("SELECT 1").fetchone()
+        return jsonify({"status": "READY", "db": "connected"})
+    except Exception as exc:
+        return jsonify({"status": "NOT_READY", "error": str(exc)}), 503
+
+
 @app.errorhandler(Exception)
 def handle_api_exception(exc):
+    from werkzeug.exceptions import HTTPException
+    if isinstance(exc, HTTPException):
+        return exc
     if request.path.startswith("/api/"):
         return jsonify({"status": "ERROR", "message": str(exc)}), 500
     raise exc
@@ -5613,7 +6324,6 @@ except Exception as _init_err:
 
 
 if __name__ == "__main__":
-    init()
     # Start randomized 24-hour scheduler daemon thread
     threading.Thread(target=randomized_24h_loop, daemon=True).start()
     port = int(os.environ.get("PORT", 5000))

@@ -133,13 +133,13 @@
           id: pid,
           product_id: pid,
           name: title,
-          price: price || 150.0,
-          mrp: mrp || (price || 150.0),
-          rating: 4.3,
-          review_count: 30,
+          price: price,
+          mrp: mrp,
+          rating: null,
+          review_count: null,
           url: href.startsWith("http") ? href : `https://www.jiomart.com${href}`,
           img: imgSrc,
-          text: `${title} | ₹${price || 150}`
+          text: `${title} | ₹${price ?? ""}`
         });
       }
     });

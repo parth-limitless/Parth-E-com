@@ -199,9 +199,9 @@
   </div>
 
   <div class="gemini-chat-body" id="gemini-chat-body">
-    <div class="gemini-msg bot">Namaste! 🙏 Mai aapka Spice Nest AI Assistant hoon.
+    <div class="gemini-msg bot">Hello! I am the <b>Spice Nest AI Assistant</b>.
 
-Aap mujhse pickles pricing, Meesho/Flipkart listing descriptions, competitor rates ya business strategies ke baare me kuch bhi pooch sakte hain!</div>
+Ask me about cross-platform SKU pricing, Flipkart/Meesho/Amazon margins, settlement optimization, or listing strategy.</div>
   </div>
 
   <!-- QUICK PROMPTS (Using safe data-prompt attributes) -->
@@ -214,8 +214,9 @@ Aap mujhse pickles pricing, Meesho/Flipkart listing descriptions, competitor rat
 
   <!-- INPUT -->
   <div class="gemini-chat-footer">
-    <input type="text" id="gemini-input" class="gemini-chat-input" placeholder="Poochhein (Hindi / English)..." autocomplete="off">
-    <button type="button" id="gemini-send-btn" class="gemini-send-btn">Bhejein</button>
+    <button type="button" id="gemini-mic-btn" title="Voice input (English / Hindi)" style="background:#1e293b;color:#38bdf8;border:1px solid #334155;border-radius:10px;padding:8px 10px;cursor:pointer;font-size:14px;">🎤</button>
+    <input type="text" id="gemini-input" class="gemini-chat-input" placeholder="Ask about pricing, margins, or SKUs..." autocomplete="off">
+    <button type="button" id="gemini-send-btn" class="gemini-send-btn">Send</button>
   </div>
 </div>
 
@@ -232,6 +233,31 @@ Aap mujhse pickles pricing, Meesho/Flipkart listing descriptions, competitor rat
     const closeBtn = document.getElementById('gemini-chat-close');
     const input = document.getElementById('gemini-input');
     const sendBtn = document.getElementById('gemini-send-btn');
+    const micBtn = document.getElementById('gemini-mic-btn');
+    if (micBtn) {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        micBtn.title = 'Voice not supported in this browser — use text input';
+        micBtn.style.opacity = '0.45';
+      } else {
+        micBtn.addEventListener('click', function () {
+          const rec = new SpeechRec();
+          rec.lang = 'hi-IN';
+          rec.interimResults = false;
+          micBtn.textContent = '🔴';
+          rec.onresult = function (ev) {
+            const transcript = (ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || '';
+            if (input && transcript) {
+              input.value = transcript;
+              input.focus(); // User reviews/edits transcript before sending; never auto-approves
+            }
+          };
+          rec.onerror = function () { micBtn.textContent = '🎤'; };
+          rec.onend = function () { micBtn.textContent = '🎤'; };
+          rec.start();
+        });
+      }
+    }
     const body = document.getElementById('gemini-chat-body');
     const statusEl = document.getElementById('gemini-model-status');
     const chipsContainer = document.getElementById('gemini-quick-chips');
@@ -261,7 +287,22 @@ Aap mujhse pickles pricing, Meesho/Flipkart listing descriptions, competitor rat
     function appendMessage(role, text) {
       const div = document.createElement('div');
       div.className = 'gemini-msg ' + role;
-      div.textContent = text;
+      if (role === 'bot') {
+        const esc = text
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+        const html = esc
+          .replace(/^###\s+(.+)$/gm, '<div style="font-weight:700;color:#f8fafc;margin:6px 0 2px;">$1</div>')
+          .replace(/\*\*(.+?)\*\*/g, '<strong style="color:#f8fafc;">$1</strong>')
+          .replace(/\*(.+?)\*/g, '<em>$1</em>')
+          .replace(/`([^`]+)`/g, '<code style="background:#0f172a;padding:1px 4px;border-radius:4px;color:#38bdf8;">$1</code>')
+          .replace(/^\s*[-*]\s+(.+)$/gm, '<div style="padding-left:10px;">• $1</div>')
+          .replace(/\n/g, '<br>');
+        div.innerHTML = html;
+      } else {
+        div.textContent = text;
+      }
       body.appendChild(div);
       body.scrollTop = body.scrollHeight;
       return div;

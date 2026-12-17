@@ -2,12 +2,17 @@ services:
   - type: web
     name: spicenest-hub
     runtime: python
+    rootDir: spice-nest-hub
     plan: free
     region: singapore
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 120
     envVars:
       - key: GEMINI_API_KEY
+        sync: false
+      - key: FLASK_SECRET_KEY
+        generateValue: true
+      - key: SPICE_NEST_ADMIN_PIN
         sync: false
 
   - type: web
@@ -19,4 +24,4 @@ services:
     startCommand: python telegram_bot.py
     envVars:
       - key: TELEGRAM_BOT_TOKEN
-        value: "9012485147:AAFDRW0ToDqXa1sgl7hX-M4HnPxWEL-pU8M"
+        sync: false

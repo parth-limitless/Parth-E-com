@@ -1,0 +1,176 @@
+/* Spice Nest Hub — Unified Executive Dark Design System */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+:root {
+  --sn-bg: #0b1120;
+  --sn-surface: #111827;
+  --sn-surface-elevated: #172033;
+  --sn-surface-hover: rgba(30, 41, 59, 0.72);
+  --sn-border: rgba(148, 163, 184, 0.18);
+  --sn-border-strong: rgba(148, 163, 184, 0.30);
+  --sn-text: #f8fafc;
+  --sn-text-secondary: #cbd5e1;
+  --sn-text-muted: #94a3b8;
+  --sn-accent: #3b82f6;
+  --sn-accent-hover: #2563eb;
+  --sn-success: #34d399;
+  --sn-warning: #fbbf24;
+  --sn-danger: #f87171;
+  --sn-radius-sm: 8px;
+  --sn-radius-md: 12px;
+  --sn-radius-lg: 16px;
+  --sn-shadow: 0 8px 24px rgba(2, 6, 23, 0.38);
+}
+
+html, body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+  background-color: var(--sn-bg) !important;
+  color: var(--sn-text) !important;
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* Tabular numbers for crisp price & metric alignment */
+table, .stat-value, .kpi-value, .price, .mono, [class*="price"], [class*="stat"] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Headings & Subtitles */
+h1, h2, h3, h4, h5 {
+  color: var(--sn-text);
+  letter-spacing: -0.02em;
+  font-weight: 700;
+}
+
+p, .subtitle, .sub, .muted, .text-muted {
+  color: var(--sn-text-secondary) !important;
+}
+
+/* Cards & Panels */
+.card, .panel, .stat-card, .kpi-card, .summary-card, .section-card, .upload-card, .control-card {
+  background: var(--sn-surface) !important;
+  border: 1px solid var(--sn-border) !important;
+  border-radius: var(--sn-radius-md) !important;
+  box-shadow: var(--sn-shadow);
+}
+
+.stat-card:hover, .kpi-card:hover, .control-card:hover {
+  border-color: var(--sn-border-strong) !important;
+}
+
+/* Minimum readable text sizes — eliminate cramped 10px/11px text */
+small, .small, .badge, .pill, .tag, .sku-sub, .sub-text {
+  font-size: 12px !important;
+  line-height: 1.45;
+}
+
+/* Inputs, Selects & Search Bars */
+input[type="text"], input[type="search"], input[type="password"], input[type="number"], input[type="url"], select, textarea {
+  font-family: inherit !important;
+  font-size: 13.5px !important;
+  color: var(--sn-text) !important;
+  background-color: #0f172a !important;
+  border: 1px solid var(--sn-border-strong) !important;
+  border-radius: var(--sn-radius-sm) !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+input::placeholder, textarea::placeholder {
+  color: var(--sn-text-muted) !important;
+  opacity: 1;
+}
+
+input:focus, select:focus, textarea:focus {
+  outline: none !important;
+  border-color: var(--sn-accent) !important;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22) !important;
+}
+
+/* Buttons & Nav Links */
+button, .btn, .btn-custom, .nav-btn, .nav-link-pill {
+  font-family: inherit !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.005em;
+  border-radius: var(--sn-radius-sm) !important;
+  transition: transform 0.12s ease, background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+button:hover:not(:disabled), .btn:hover, .btn-custom:hover, .nav-btn:hover {
+  filter: brightness(1.08);
+}
+
+/* Tables — High Contrast, Generous Breathing Room, Sticky Glass Header */
+table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  color: var(--sn-text) !important;
+}
+
+thead th, table th {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: rgba(15, 23, 42, 0.96) !important;
+  backdrop-filter: blur(8px);
+  color: #cbd5e1 !important;
+  font-size: 11.5px !important;
+  font-weight: 700 !important;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  padding: 13px 14px !important;
+  border-bottom: 1px solid var(--sn-border-strong) !important;
+  white-space: nowrap;
+}
+
+tbody td, table td {
+  font-size: 13.5px !important;
+  line-height: 1.5 !important;
+  padding: 12px 14px !important;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.10) !important;
+  vertical-align: middle;
+  color: #f1f5f9;
+}
+
+tbody tr {
+  transition: background-color 0.12s ease;
+}
+
+tbody tr:hover {
+  background-color: var(--sn-surface-hover) !important;
+}
+
+/* Links inside tables */
+table a {
+  color: #60a5fa;
+  text-decoration: none;
+  font-weight: 500;
+}
+
+table a:hover {
+  color: #93c5fd;
+  text-decoration: underline;
+}
+
+/* Clean Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b1120;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 999px;
+  border: 2px solid #0b1120;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}

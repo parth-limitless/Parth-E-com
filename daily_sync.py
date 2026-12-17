@@ -40,25 +40,11 @@ def main():
     run_cmd(f'"{python_exe}" spice-nest-hub/meesho_watchdog.py', "Visiting Meesho Storefront & Syncing Catalog SKUs")
 
     # 3. Export updated Price Hub HTML for GitHub Pages
-    run_cmd(f'"{python_exe}" export_price_hub.py', "Exporting Price Hub to docs/index.html")
+    if run_cmd(f'"{python_exe}" export_price_hub.py', "Exporting Compare Hub"):
+        raise SystemExit("Export failed, skipping publication")
+    from export_price_hub import publish_snapshot
+    publish_snapshot()
 
-    # 3. Check git changes and auto push to GitHub
-    print("\n▶ Checking Git Status & Auto-Pushing to GitHub...")
-    subprocess.run("git add docs/ spicenest.db spice-nest-hub/spicenest.db", cwd=repo_root, shell=True)
-    
-    commit_msg = f"Auto-sync: Daily Price Hub Snapshot [{datetime.now():%Y-%m-%d %H:%M}] [skip ci]"
-    res = subprocess.run(f'git commit -m "{commit_msg}"', cwd=repo_root, shell=True)
-    if res.returncode == 0:
-        print("🚀 Pushing updated dashboard to GitHub...")
-        subprocess.run("git push origin main", cwd=repo_root, shell=True)
-        print("✅ GitHub Pages updated successfully!")
-    else:
-        print("ℹ️ No new price changes detected today. Repository is already up to date.")
-
-    print("\n" + "=" * 65)
-    print("🏁 24H AUTO SYNC CYCLE FINISHED!")
-    print("=" * 65)
 
 if __name__ == "__main__":
     main()
-

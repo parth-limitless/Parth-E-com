@@ -6,6 +6,7 @@ Loads and validates config.yaml and selectors.yaml with clear error messages.
 
 import os
 from pathlib import Path
+from hub_config import DB_PATH
 from typing import Dict, List, Optional
 import yaml
 from pydantic import BaseModel, Field
@@ -51,7 +52,7 @@ class GuardsConfig(BaseModel):
 
 
 class StorageConfig(BaseModel):
-    db_path: str = "spicenest.db"
+    db_path: str = DB_PATH
     raw_dir: str = "./raw"
     output_dir: str = "./output"
     logs_dir: str = "./logs"

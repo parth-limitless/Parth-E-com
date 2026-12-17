@@ -27,6 +27,7 @@ Thumbs.db
 .env
 *.env
 spice-nest-hub/.env
+*telegram_config.json
 *meesho_session.json
 storage/
 */storage/
@@ -36,6 +37,6 @@ static/screenshots/
 # Lock files and raw dumps
 *.lock
 raw/
-output/backups/
+**/output/backups/
 .pytest_cache/
 *.pytest_cache

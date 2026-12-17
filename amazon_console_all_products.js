@@ -2,7 +2,6 @@
 // Open: https://www.amazon.in/stores/page/54C3EB80-81B4-4B00-A314-8F6B1E20955A
 // Paste in F12 -> Console -> Enter. Scans all category tabs + expands all Flavour/Pack variants per ASIN.
 (async () => {
-  const HUB_API = "http://localhost:5000/api/amazon/upload-json";
   const DELAY_MS = 300;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -167,19 +166,5 @@
   a.click();
   a.remove();
 
-  // STEP 4: Auto-sync to Spice Nest Hub (/amazon-seller)
-  try {
-    const res = await fetch(HUB_API, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Accept": "application/json" },
-      body: JSON.stringify(data)
-    });
-    if (res.ok) {
-      alert(`🎉 Done! ${data.length} Amazon products & variants scraped, downloaded (${fileName}), & synced to localhost:5000/amazon-seller!`);
-    } else {
-      alert(`✅ ${data.length} products downloaded (${fileName}). Upload manually on localhost:5000/amazon-seller.`);
-    }
-  } catch (_) {
-    alert(`✅ ${data.length} products downloaded (${fileName}). Upload manually on localhost:5000/amazon-seller.`);
-  }
+  console.log("Downloaded JSON. For manual imports, select this file in Hub > Admin Uploads.");
 })();

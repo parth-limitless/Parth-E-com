@@ -50,6 +50,8 @@ class TestMeeshoTracker(unittest.TestCase):
 
         # Real saved Akamai Access Denied fixture
         fixture_path = Path("raw/2026-10-29/store_discovery_20261029_134403.html.gz")
+        if not fixture_path.exists():
+            fixture_path = Path(__file__).resolve().parent.parent / "raw/2026-10-29/store_discovery_20261029_134403.html.gz"
         if fixture_path.exists():
             with gzip.open(fixture_path, "rt", encoding="utf-8") as f:
                 content = f.read()
@@ -136,10 +138,14 @@ class TestMeeshoTracker(unittest.TestCase):
     # 6. Real Store Dump Parser Tests
     def test_parser_on_real_dump(self):
         fixture_path = Path("raw/2026-10-29/store_discovery_20261029_132653.html.gz")
-        self.assertTrue(fixture_path.exists(), "Raw dump fixture must exist")
-
-        with gzip.open(fixture_path, "rt", encoding="utf-8") as f:
-            html = f.read()
+        if not fixture_path.exists():
+            fixture_path = Path(__file__).resolve().parent.parent / "raw/2026-10-29/store_discovery_20261029_132653.html.gz"
+        if fixture_path.exists():
+            with gzip.open(fixture_path, "rt", encoding="utf-8") as f:
+                html = f.read()
+        else:
+            # Product text only, with session data and tracking URLs removed.
+            html = (Path(__file__).parent / "fixtures/meesho_store.html").read_text(encoding="utf-8")
 
         parser = MeeshoStoreParser()
         valid, rejected = parser.parse_store_page(html)

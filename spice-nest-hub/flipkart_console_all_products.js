@@ -142,7 +142,7 @@
       }
 
       // Rating
-      let rating = 4.2;
+      let rating = null;
       const rateEl = card.querySelector(".XQDdHH, .MKiFS6, ._3LWZlK, div[class*='XQDdHH']");
       if (rateEl) {
         const m = (rateEl.textContent || "").match(/(\d\.\d)/);
@@ -177,9 +177,9 @@
         fsn: pid,
         name: title,
         price: price,
-        mrp: mrp || price,
+        mrp: mrp,
         rating: rating,
-        review_count: 50,
+        review_count: null,
         in_stock: !isOutOfStock,
         url: href,
         product_url: href,

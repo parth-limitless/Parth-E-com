@@ -265,7 +265,7 @@ def _fallback_to_verified_catalog(
     the headless browser search or network fails. Ensures zero downtime for setup.
     """
     import sqlite3
-    db_path = "spicenest.db"
+    from hub_config import DB_PATH as db_path
     candidates = []
 
     try:

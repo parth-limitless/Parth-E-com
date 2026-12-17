@@ -1,0 +1,71 @@
+body.fk-page {
+  --line: #28364d;
+  max-width: none !important;
+  margin: 0;
+  padding: 0 clamp(12px,1.6vw,36px) 24px !important;
+  color: #eef4ff;
+  background: #0b1120;
+}
+.fk-top,.fk-metrics,.fk-tools,.fk-management,.fk-search,#expandListings {
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+}
+.fk-top {justify-content:space-between}
+#sellerCount {font-size:14px;color:#a5b6ce;font-weight:500}
+.fk-page .hub-nav-space {margin-bottom:16px}
+#sellerPanel {background:#111b2e;border:1px solid var(--line);border-radius:16px;overflow:hidden;color:#edf4ff}
+.fk-top,.fk-tools {padding:18px 22px}
+.fk-eyebrow {font-size:13px;color:#7dd3fc;font-weight:700;letter-spacing:.05em}
+#listingTitle {font-size:clamp(21px,1.8vw,32px);letter-spacing:-.035em;margin:5px 0 0;color:#f8fafc}
+#listingTitle span {color:#94a3b8}
+.fk-metrics {gap:0;color:#afc1dc;font-size:14px}
+.fk-metrics div {border-left:1px solid var(--line);padding:0 22px}
+.fk-metrics b {display:block;font-size:24px;color:#f1f5f9}
+.fk-metrics div:nth-child(2) b {color:#5ee3bc}
+.fk-metrics div:last-child b {color:#fcd078}
+.fk-management {padding:0 22px 14px}
+.fk-tools {border-top:1px solid var(--line);padding-block:14px}
+.fk-search,#sellerDiscountFilter,#expandListings {height:44px;border:1px solid #3a4a65;background:#0c1526;border-radius:9px;color:#dbeafe;font-size:15px;padding:0 14px}
+.fk-search {flex:1 1 310px;max-width:500px;flex-wrap:nowrap;color:#94a3b8}
+.fk-search:focus-within {border-color:#60a5fa}
+#sellerXlsSearch {min-width:0;flex:1;background:transparent !important;border:none !important;box-shadow:none !important;outline:none;padding:0;color:white;font-size:15px}
+#expandListings {margin-left:auto;background:#1e4176;border-color:#3663a5;cursor:pointer;font-weight:600}
+#expandListings:hover {background:#245397}
+.fk-scroll {overflow:auto;max-height:calc(100dvh - 280px);min-height:min(300px,45vh);scrollbar-color:#415779 #111b2e}
+#sellerXlsTable {width:100%;min-width:1190px;table-layout:fixed;border-collapse:separate;border-spacing:0}
+#sellerXlsTable :is(th,td) {
+  padding:15px clamp(7px,.8vw,16px) !important;
+  font-size:clamp(15px,1vw,18px) !important;
+  line-height:1.45;white-space:normal;overflow-wrap:anywhere;
+  text-align:left;vertical-align:middle;border-bottom:1px solid var(--line);background:#111b2e;
+}
+#sellerXlsTable tbody tr:nth-child(even) td {background:#131f34}
+#sellerXlsTable tbody tr:hover td {background:#192d47}
+#sellerXlsTable :is(th,td):first-child {position:sticky;left:0;z-index:1}
+#sellerXlsTable th {position:sticky;top:0;z-index:2;background:#1e304a}
+#sellerXlsTable th:first-child {z-index:3}
+#sellerXlsTable th button {width:100%;border:0;background:none;cursor:pointer;font-size:clamp(13px,.92vw,16px);font-weight:650;line-height:1.35;color:#dce9ff;text-align:inherit;padding:0}
+#sellerXlsTable th button:hover {color:#7dd3fc}
+#sellerXlsTable th[aria-sort=ascending] button::after {content:" ↑"}
+#sellerXlsTable th[aria-sort=descending] button::after {content:" ↓"}
+#sellerXlsTable :is(th,td):nth-child(n+3) {text-align:right;font-variant-numeric:tabular-nums;font-weight:650}
+#sellerXlsTable td:nth-child(5) {color:#50e0b7}
+#sellerXlsTable td:nth-child(7) {color:#74cbff}
+#sellerXlsTable td:is(:nth-child(6),:last-child) {color:#ffcf72}
+#sellerXlsTable td small {display:block;font-size:13px}
+.fk-null {color:#8496b1}
+.fk-name {font-weight:600;color:#f1f5f9}
+.fk-code {margin-top:5px;color:#86caff;font:14px/1.45 Consolas,monospace}
+.fk-status {display:inline-block;margin-top:6px;font-size:11px;letter-spacing:.04em;padding:2px 8px;border-radius:6px;background:#334155}
+.fk-status.active {background:#103c39;color:#68edc4}
+.clean-sku-cell input {min-width:0;max-width:100%}
+#noListings {text-align:center;padding:40px;color:#bacbe3}
+.fk-expanded {overflow:hidden}
+#sellerPanel.expanded {position:fixed;inset:var(--hub-nav-height) 0 0;z-index:9999;border-radius:0;display:flex;flex-direction:column;overflow:auto}
+.expanded .fk-scroll {flex:1;max-height:none}
+@media(max-width:760px) {
+  .fk-top,.fk-tools {padding:12px}
+  .fk-metrics div {padding:0 12px}
+  #sellerXlsTable td:first-child,#sellerXlsTable th:first-child {left:auto}
+  .fk-scroll {max-height:70dvh}
+  .fk-search {max-width:none}
+}

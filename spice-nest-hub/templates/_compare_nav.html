@@ -1,0 +1,25 @@
+<div class="hub-nav-space">
+  <nav class="hub-nav" aria-label="Spice Nest Hub">
+    {% set current = '/' if request.path == '/compare' else request.path %}
+    {% for path, label in [
+      ('/', 'Home (Compare)'),
+      ('/flipkart-seller', 'Flipkart'),
+      ('/meesho-catalog', 'Meesho'),
+      ('/amazon-seller', 'Amazon'),
+      ('/jiomart-catalog', 'JioMart'),
+      ('/price-hub', 'Price Hub')
+    ] %}
+      <a href="{{ path }}"{% if current == path %} class="active" aria-current="page"{% endif %}>
+        {{ label }}
+      </a>
+    {% endfor %}
+    <div class="hub-access">
+      <a href="/admin-uploads"{% if current == '/admin-uploads' %} class="active" aria-current="page"{% endif %}>
+        Admin
+      </a>
+      {% if is_admin %}
+      <a href="/admin-logout" aria-label="Lock (Employee Mode)" title="Lock (Employee Mode)">🔒<span>Lock</span></a>
+      {% endif %}
+    </div>
+  </nav>
+</div>

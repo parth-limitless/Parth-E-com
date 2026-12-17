@@ -34,24 +34,23 @@
     tr:last-child td { border-bottom: none; }
     .empty { padding: 24px; text-align: center; color: #64748b; }
   </style>
+  <link rel="stylesheet" href="/static/css/spicenest-pro.css">
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
 </head>
 <body>
+  {% include "_compare_nav.html" %}
   <div class="container">
     <div class="header">
       <div class="title">
         <h1>🩺 Bot & System Monitor</h1>
-        <p>Live platform catalog counts, 8:00 AM automation status, and error diagnostics</p>
+        <p>Live platform catalog counts{% if is_admin %}, automation status and error diagnostics{% endif %}</p>
       </div>
       <div class="actions">
-        <a href="/" class="btn">← Home</a>
-        <a href="/flipkart-seller" class="btn">Flipkart</a>
-        <a href="/meesho-catalog" class="btn">Meesho</a>
-        <a href="/amazon-seller" class="btn">Amazon</a>
         <button onclick="location.reload()" class="btn btn-primary">↻ Refresh</button>
       </div>
     </div>
 
-    {% if bot_progress %}
+    {% if is_admin and bot_progress %}
     <div class="table-wrap" style="margin-bottom: 18px;">
       <div class="table-head">⚡ Live Bot Progress (Auto-refreshes every 5s)</div>
       <table>
@@ -83,6 +82,7 @@
     </div>
     {% endif %}
 
+    {% if is_admin %}
     <div class="grid" style="margin-bottom: 18px;">
       <div class="card">
         <div class="card-top">
@@ -126,6 +126,7 @@
         <div class="meta">{{ today_run.detail }}</div>
       </div>
     </div>
+    {% endif %}
 
     <div class="grid">
       {% for card in cards %}
@@ -141,6 +142,7 @@
           {% endif %}
         </div>
         <div class="stat">{{ card.count }} <span style="font-size:13px;font-weight:500;color:#94a3b8">SKUs</span></div>
+        {% if is_admin %}
         <div class="meta">Scrape Status: <strong style="color:{{ '#34d399' if card.scrape_ok else '#f87171' }}">{{ 'COMPLETE' if card.scrape_ok else 'EMPTY' }}</strong></div>
         <div class="meta">Catalog Updated: {{ card.catalog_ts }}</div>
         <div class="meta">Last Bot Run: {{ card.last_run }}</div>
@@ -149,10 +151,12 @@
         {% elif card.detail %}
           <div class="meta" style="margin-top:6px;">{{ card.detail }}</div>
         {% endif %}
+        {% endif %}
       </div>
       {% endfor %}
     </div>
 
+    {% if is_admin %}
     <div class="table-wrap">
       <div class="table-head">Recent Automation & Sync Logs (Last 30 Runs)</div>
       {% if logs %}
@@ -186,6 +190,7 @@
       <div class="empty">Abhi tak koi 8:00 AM automation run log nahi hua hai.</div>
       {% endif %}
     </div>
+    {% endif %}
   </div>
 </body>
 </html>

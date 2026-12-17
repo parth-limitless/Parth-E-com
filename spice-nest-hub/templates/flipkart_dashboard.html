@@ -8,7 +8,6 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 
   <style>
     :root {
@@ -211,28 +210,40 @@
     .badge-rto { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); padding: 3px 8px; border-radius: 6px; font-weight: 700; font-size: 11px; }
     .badge-delivered { background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3); padding: 3px 8px; border-radius: 6px; font-weight: 700; font-size: 11px; }
   </style>
+  <link rel="stylesheet" href="/static/css/spicenest-pro.css">
+  <link rel="stylesheet" href="/static/css/flipkart.css">
+  <script defer src="/static/flipkart.js"></script>
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
 </head>
-<body>
-
-  <!-- Top Header -->
-  <header>
-    <div class="brand">
-      <div class="brand-icon">🛒</div>
+<body class="fk-page">
+  {% include "_compare_nav.html" %}
+  <section id="sellerPanel" aria-labelledby="listingTitle">
+    <div class="fk-top">
       <div>
-        <h1>Flipkart Marketplace Seller Intelligence & P&L</h1>
-        <div class="subtitle">Unit-Level Profit & Loss, Shipment Sync & Returns (RTO) Auditing</div>
+        <div class="fk-eyebrow">Flipkart &nbsp; / &nbsp; Seller report</div>
+        <h1 id="listingTitle">Seller listings <span>&amp;</span> bank settlement</h1>
+      </div>
+      <div class="fk-metrics">
+        <div><b>{{ seller_listings|length }}</b> Total SKUs</div>
+        <div><b>{{ seller_listings|selectattr('listing_status','equalto','ACTIVE')|list|length }}</b> Active</div>
+        <div><b>{{ seller_listings|selectattr('discounted')|list|length }}</b> Discounted</div>
       </div>
     </div>
-    <div class="d-flex align-items-center gap-2">
-      <a href="/" class="btn-custom btn-secondary-custom">
-        🌶️ Price Hub
-      </a>
-      <a href="/clv" class="btn-custom btn-secondary-custom">
-        📈 Customer CLV
-      </a>
-      <a href="/meesho-catalog" class="btn-custom btn-secondary-custom" style="background: rgba(225, 29, 72, 0.2); border-color: rgba(225, 29, 72, 0.4); color: #fda4af;">
-        🌸 Meesho Catalog
-      </a>
+    {% if is_admin %}
+    <div class="fk-management">
+      {% if request.args.get("sync") == "unavailable" %}<p role="status">Order sync unavailable. Saved orders unchanged.</p>{% endif %}
+
+        <a href="/api/flipkart/sku-map/export?format=csv" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;padding:8px 12px;border-radius:8px;font-weight:600;font-size:12px;text-decoration:none;">⬇️ CSV</a>
+        <a href="/api/flipkart/sku-map/export?format=json" target="_blank" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;padding:8px 12px;border-radius:8px;font-weight:600;font-size:12px;text-decoration:none;">⬇️ JSON</a>
+        <button type="button" onclick="document.getElementById('promoXlsInput').click()" style="background:#f59e0b;color:#0f172a;border:none;padding:9px 14px;border-radius:8px;font-weight:700;font-size:13px;cursor:pointer;">
+          🏷️ Upload Discount Excel
+        </button>
+        <input type="file" id="promoXlsInput" accept=".xls,.xlsx" style="display:none;" onchange="uploadPromoXls(this)">
+        <button type="button" onclick="document.getElementById('sellerXlsInput').click()" style="background:#10b981;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-weight:700;font-size:13px;cursor:pointer;">
+          📤 Upload Seller Excel (.xls/.xlsx)
+        </button>
+        <input type="file" id="sellerXlsInput" accept=".xls,.xlsx" style="display:none;" onchange="uploadSellerXls(this)">
+
       <form method="POST" action="/api/flipkart/sync" style="display:inline;">
         <button type="submit" class="btn-custom btn-flipkart">
           🔄 Sync Flipkart Orders Now
@@ -245,10 +256,120 @@
       <a href="/flipkart/export" class="btn-custom btn-secondary-custom">
         📥 Export P&L CSV
       </a>
-    </div>
-  </header>
 
-<!-- Delta Changes Table -->
+    </div>
+    {% endif %}
+    {% if is_admin and latest_upload_log %}
+    <div style="margin-bottom:14px;padding:10px 14px;background:#0f172a;border:1px solid #1e293b;border-radius:10px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:12px;">
+      <span style="color:#94a3b8;">📅 Last Upload ({{ latest_upload_log.created_at }}):</span>
+      <span style="color:#34d399;font-weight:700;">+{{ latest_upload_log.added_count }} New Added</span>
+      <span style="color:#f87171;font-weight:700;">-{{ latest_upload_log.missing_count }} Missing from Excel</span>
+      {% if latest_upload_log.added_skus %}
+        <span style="color:#cbd5e1;">New: <code style="color:#34d399;">{{ latest_upload_log.added_skus[:5]|join(', ') }}{% if latest_upload_log.added_skus|length > 5 %} (+{{ latest_upload_log.added_skus|length - 5 }} more){% endif %}</code></span>
+      {% endif %}
+      {% if latest_upload_log.missing_skus %}
+        <span style="color:#cbd5e1;">Missing: <code style="color:#f87171;">{{ latest_upload_log.missing_skus[:5]|join(', ') }}{% if latest_upload_log.missing_skus|length > 5 %} (+{{ latest_upload_log.missing_skus|length - 5 }} more){% endif %}</code></span>
+      {% endif %}
+    </div>
+    {% endif %}
+
+
+    <div class="fk-tools">
+      <label class="fk-search">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input type="search" id="sellerXlsSearch" aria-label="Search listings" placeholder="Search product, seller SKU or clean SKU">
+      </label>
+      <select id="sellerDiscountFilter" aria-label="Filter discounts">
+        <option value="all">All listings</option>
+        <option value="discounted">Discounted only</option>
+        <option value="no_discount">Without discount</option>
+      </select>
+      <output id="sellerCount" aria-live="polite">{{ seller_listings|length }} listings</output>
+      <button id="expandListings" type="button" aria-pressed="false">
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 2H2v5m11-5h5v5M2 13v5h5m11-5v5h-5"/></svg>
+        <span>Full screen</span>
+      </button>
+    </div>
+    <div class="fk-scroll" tabindex="0" aria-label="Seller listings">
+      <table id="sellerXlsTable">
+        <colgroup>{% for width in [27,20,6,8,10,9,11,9] %}<col style="width:{{ width }}%">{% endfor %}</colgroup>
+        <thead><tr>
+          {% for title in ['Product / Seller SKU','Clean SKU','MRP','Selling price','Bank Settlement','New final price','New settlement','Discount'] %}
+          <th scope="col" aria-sort="none"><button type="button">{{ title }}</button></th>
+          {% endfor %}
+        </tr></thead>
+        <tbody>
+          {% for s in seller_listings %}
+          <tr class="seller-xls-row" data-has-discount="{{ 1 if s.discounted else 0 }}">
+            <td>
+              <div class="fk-name">{{ s.product_title or '—' }}</div>
+              <div class="fk-code">{{ s.seller_sku_id }}</div>
+            </td>
+            <td><div class="clean-sku-cell">
+              {% if not s.clean_sku or s.sku_status == 'NEEDS_REVIEW' or s.clean_sku.startswith('UNKNOWN:') %}
+                {% if is_admin %}
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input type="text" class="inline-sku-input" placeholder="Enter Clean SKU..." style="padding:5px 8px;border-radius:6px;border:1px solid #f59e0b88;background:#0f172a;color:#f8fafc;font-size:12px;width:210px;">
+                  <button type="button" data-raw-sku="{{ s.seller_sku_id }}" data-product-name="{{ s.product_title }}" onclick="saveInlineSku(this)" style="background:#3b82f6;color:#fff;border:none;padding:5px 10px;border-radius:6px;font-weight:700;font-size:11px;cursor:pointer;">Save</button>
+                </div>
+                {% else %}
+                <span style="color:#64748b;">—</span>
+                {% endif %}
+              {% else %}
+                <span class="clean-sku-text" style="color:#e2e8f0;font-weight:600;">{{ s.clean_sku }}</span>
+                {% if is_admin and s.sku_status == 'AUTO_FIXED' %}
+                  <span style="margin-left:6px;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(59,130,246,0.18);color:#60a5fa;">FIXED</span>
+                {% elif is_admin and s.sku_status == 'MANUAL' %}
+                  <span style="margin-left:6px;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(168,85,247,0.18);color:#c084fc;">MANUAL</span>
+                {% endif %}
+                {% if is_admin %}
+                <button type="button" data-raw-sku="{{ s.seller_sku_id }}" data-product-name="{{ s.product_title }}" data-clean-sku="{{ s.clean_sku }}" onclick="editInlineSku(this)" title="Edit Clean SKU" style="margin-left:6px;background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:12px;padding:2px 4px;">✏️</button>
+                {% endif %}
+              {% endif %}
+
+              </div>
+              <div><span class="fk-status {{ 'active' if s.listing_status == 'ACTIVE' }}">{{ s.listing_status or '—' }}</span></div>
+            </td>
+            {% for value in [s.mrp,s.selling_price,s.bank_settlement,s.new_final_price,s.new_settlement,s.discount] %}
+            <td data-amount="{{ value if value is not none else '' }}">
+              {% if value is not none %}{{ value|inr }}{% else %}<span class="fk-null">—</span>{% endif %}
+              {% if loop.last and s.discount_pct is not none %}<small>{{ "%.2f"|format(s.discount_pct) }}%</small>{% endif %}
+            </td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p id="noListings" {% if seller_listings %}hidden{% endif %}>{{ 'No matching listings' if seller_listings else 'No verified data available' }}</p>
+    </div>
+  </section>
+  <div>
+    {% if is_admin and needs_review_items %}
+    <div style="margin-top:20px;padding:16px;background:#0f172a;border:1px solid #f59e0b55;border-radius:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <h3 style="margin:0;font-size:15px;color:#fbbf24;">⚠️ Missing / Needs Review SKUs ({{ needs_review_items|length }})</h3>
+        <button type="button" id="saveAllBulkBtn" onclick="saveAllBulkSkus()" style="background:#10b981;color:#fff;border:none;padding:7px 14px;border-radius:8px;font-weight:700;font-size:12px;cursor:pointer;">💾 Save All Filled</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;">
+        {% for item in needs_review_items %}
+        <div class="bulk-review-row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px;background:#111827;border:1px solid #1f2937;border-radius:8px;">
+          <div style="flex:1;min-width:240px;">
+            <div style="font-size:12px;color:#38bdf8;font-family:monospace;">{{ item.seller_sku_id }}</div>
+            <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">{{ item.product_title }}</div>
+            {% if item.sku_reason %}<div style="font-size:11px;color:#fbbf24;margin-top:2px;">{{ item.sku_reason }}</div>{% endif %}
+          </div>
+          <input type="text" class="bulk-sku-input" data-raw-sku="{{ item.seller_sku_id }}" data-product-name="{{ item.product_title }}" placeholder="Enter Clean SKU..." style="padding:7px 10px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:13px;min-width:260px;">
+          <button type="button" onclick="saveSingleBulkSku(this)" style="background:#3b82f6;color:#fff;border:none;padding:7px 14px;border-radius:6px;font-weight:700;font-size:12px;cursor:pointer;">Save</button>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+
+
+
+<h2 class="fk-subtitle">Catalog changes</h2>
         <div class="table-responsive" style="max-height: 320px; overflow-y: auto; border: 1px solid #334155; border-radius: 8px;">
           <table class="table table-dark table-hover mb-0" id="deltaChangesTable" style="font-size: 12px; vertical-align: middle;">
             <thead style="position: sticky; top: 0; background: #0f172a; z-index: 2;">
@@ -316,54 +437,37 @@
                 <tr>
                   <td colspan="7" style="text-align: center; color: var(--text-muted); padding: 30px;">
                     ℹ️ Abhi koi recent price ya inventory change detect nahi hua hai.<br>
-                    Jab aap kal naya JSON upload karenge, to purane aur naye data ka automatic comparison yahan dikhega!
+                    Price and catalog changes appear here after the next daily update.
                   </td>
                 </tr>
               {% endif %}
             </tbody>
           </table>
         </div>
-      </div>
-    </div>
-  </div>
 
-  <!-- FLIPKART DAILY PRICE HISTORY CHART -->
-  <div class="table-container mb-4" style="padding:18px 20px;">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
-      <div>
-        <h5 style="margin:0;font-weight:700;color:#fff;">📈 Flipkart Daily Price History Graph</h5>
-        <div id="fkChartTitle" style="font-size:12px;color:var(--text-muted);">Loading price trend...</div>
-      </div>
-      <select id="fkChartSelect" onchange="loadFlipkartChart(this.value)" style="background:#0f172a;border:1px solid #334155;color:#fff;padding:6px 12px;border-radius:8px;font-size:12px;max-width:340px;">
-        <option value="ALL">📊 All Flipkart Products (Avg Price)</option>
-        {% for item in data.catalog_items %}
-          <option value="{{ item.product_id }}">{{ item.name[:55] }} ({{ item.product_id }})</option>
-        {% endfor %}
-      </select>
-    </div>
-    <div style="height:220px;position:relative;"><canvas id="fkPriceChart"></canvas></div>
+  <div style="max-width:1400px;margin:16px auto 10px;">
+    <button type="button" onclick="const el=document.getElementById('fkCatalogSection'); const show=el.style.display==='none'; el.style.display=show?'block':'none'; this.textContent=show?'🔽 Hide Flipkart Catalog':'🛒 Show Flipkart Catalog ({{ data.catalog_items|length if data.catalog_items else 0 }})';" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;padding:9px 16px;border-radius:8px;font-weight:700;font-size:13px;cursor:pointer;">🛒 Show Flipkart Catalog ({{ data.catalog_items|length if data.catalog_items else 0 }})</button>
   </div>
-
-  <!-- Uploaded Flipkart Products Catalog Section (Photo 2 Detail) -->
+  <div id="fkCatalogSection" style="display:none;">
+  <!-- Flipkart Products Catalog Section (Photo 2 Detail) -->
   <div class="table-container mb-4">
     <div class="table-toolbar">
       <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 w-100">
         <div>
           <h4 style="font-size: 16px; font-weight: 700; margin: 0; color: #fff;">
-            🛒 Uploaded Flipkart Products Catalog
+            🛒 Flipkart Products Catalog
           </h4>
           <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
-            Daily JSON se sync huye sabhi Flipkart products aur unki full details (Total: {{ data.catalog_items|length if data.catalog_items else 0 }} Products)
+            Catalog details (Total: {{ data.catalog_items|length if data.catalog_items else 0 }} Products)
           </div>
         </div>
         <div class="d-flex gap-2 align-items-center flex-wrap">
           <input type="text" id="catalogSearch" placeholder="🔍 Search Flipkart Products..." oninput="filterCatalogTable()" style="padding: 7px 12px; font-size: 13px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #fff; width: 230px;">
+          {% if is_admin %}
           <button type="button" class="btn-custom" style="background: #2874f0; color: #fff; border: none; cursor: pointer; padding: 7px 14px; border-radius: 8px; font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; gap: 6px;" onclick="document.getElementById('flipkartJsonFileInput').click()">
             📤 Upload Flipkart JSON
           </button>
-          <button type="button" class="btn-custom" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); cursor: pointer; padding: 7px 14px; border-radius: 8px; font-weight: 700; font-size: 13px;" onclick="clearFlipkartCatalog()">
-            🗑️ Clear Catalog Data
-          </button>
+          {% endif %}
         </div>
       </div>
     </div>
@@ -399,13 +503,13 @@
                 <code style="color: #60a5fa; font-size: 11px; background: rgba(59, 130, 246, 0.1); padding: 3px 6px; border-radius: 4px;">{{ item.product_id }}</code>
               </td>
               <td style="text-align: right; font-weight: 800; color: #34d399; font-size: 14px;">
-                ₹{{ "{:,.0f}".format(item.price) }}
+                {{ item.price|inr }}
               </td>
               <td style="text-align: right; color: var(--text-muted); text-decoration: line-through;">
-                {% if item.mrp and item.mrp > item.price %}₹{{ "{:,.0f}".format(item.mrp) }}{% else %}-{% endif %}
+                {% if item.mrp and item.price is not none and item.mrp > item.price %}{{ item.mrp|inr }}{% else %}-{% endif %}
               </td>
               <td style="text-align: center;">
-                <span style="color: #fbbf24; font-weight: 700; font-size: 12px;">★ {{ item.rating or '4.2' }}</span>
+                <span style="color: #fbbf24; font-weight: 700; font-size: 12px;">★ {{ item.rating if item.rating is not none else '—' }}</span>
               </td>
               <td style="text-align: center;">
                 {% if item.in_stock == 1 or item.in_stock is none %}
@@ -430,7 +534,7 @@
           {% else %}
             <tr>
               <td colspan="8" style="text-align: center; padding: 30px; color: var(--text-muted);">
-                ℹ️ Koi Flipkart products upload nahi huye hain. Upar diye gaye <b>"📤 Upload Flipkart JSON"</b> button se file upload karein.
+                ℹ️ No catalog products available yet.{% if is_admin %} Upload the catalog in Admin Uploads.{% endif %}
               </td>
             </tr>
           {% endif %}
@@ -439,180 +543,14 @@
     </div>
   </div>
 
-  <!-- SKU-Level Profitability Table -->
-  <div class="table-container mb-4">
-    <div class="table-toolbar">
-      <div>
-        <h4 style="font-size: 16px; font-weight: 700; margin: 0; color: #fff;">
-          🎯 SKU-Level Profitability & Margin Health
-        </h4>
-        <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
-          Product-wise revenue, manufacturing cost, marketplace fees, and net profit per spice blend
-        </div>
-      </div>
-    </div>
-    <div class="table-responsive">
-      <table>
-        <thead>
-          <tr>
-            <th>SKU Code</th>
-            <th>Product Title</th>
-            <th style="text-align: right;">Units Sold</th>
-            <th style="text-align: right;">Gross Sales</th>
-            <th style="text-align: right;">Product COGS</th>
-            <th style="text-align: right;">Flipkart Fees</th>
-            <th style="text-align: right;">Return Penalties</th>
-            <th style="text-align: right;">Net Profit (₹)</th>
-            <th style="text-align: right;">Net Margin</th>
-            <th style="text-align: right;">Return Rate</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for s in data.sku_list %}
-          <tr>
-            <td><code style="color: #60a5fa; font-weight: 700;">{{ s.sku }}</code></td>
-            <td style="font-weight: 600; color: #f3f4f6;">{{ s.title }}</td>
-            <td style="text-align: right; font-weight: 700;">{{ s.units }}</td>
-            <td style="text-align: right;">₹{{ "{:,.1f}".format(s.revenue) }}</td>
-            <td style="text-align: right; color: var(--text-muted);">₹{{ "{:,.1f}".format(s.cogs) }}</td>
-            <td style="text-align: right; color: #94a3b8;">₹{{ "{:,.1f}".format(s.fees) }}</td>
-            <td style="text-align: right; color: {% if s.penalties > 0 %}#f87171{% else %}var(--text-muted){% endif %};">
-              {% if s.penalties > 0 %}₹{{ "{:,.0f}".format(s.penalties) }}{% else %}-{% endif %}
-            </td>
-            <td style="text-align: right; font-weight: 800; color: {% if s.net_pnl > 0 %}#34d399{% else %}#f87171{% endif %}; font-size: 14px;">
-              ₹{{ "{:,.1f}".format(s.net_pnl) }}
-            </td>
-            <td style="text-align: right;">
-              <span class="badge" style="background: {% if s.margin_pct > 15 %}rgba(16, 185, 129, 0.2); color: #34d399;{% elif s.margin_pct > 0 %}rgba(59, 130, 246, 0.2); color: #60a5fa;{% else %}rgba(239, 68, 68, 0.2); color: #f87171;{% endif %};">
-                {{ s.margin_pct }}%
-              </span>
-            </td>
-            <td style="text-align: right; color: {% if s.return_rate_pct > 15 %}#fbbf24{% else %}var(--text-muted){% endif %};">
-              {{ s.return_rate_pct }}%
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
+
   </div>
 
-  <!-- Detailed Orders & Shipments Audit Table -->
+
   
 
-  <!-- JavaScript Charts & Table Filtering -->
+  <!-- Catalog filtering and listing management -->
   <script>
-    // 1. Month-wise Revenue & Net Profit Chart
-    const pnlCtx = document.getElementById('flipkartPnlChart').getContext('2d');
-    new Chart(pnlCtx, {
-      type: 'bar',
-      data: {
-        labels: {{ data.chart_data.labels | tojson }},
-        datasets: [
-          {
-            label: 'Gross Sales (₹)',
-            data: {{ data.chart_data.revenue | tojson }},
-            backgroundColor: '#2874f0',
-            borderRadius: 6
-          },
-          {
-            label: 'Net Profit (₹)',
-            data: {{ data.chart_data.pnl | tojson }},
-            backgroundColor: '#10b981',
-            borderRadius: 6
-          }
-        ]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { labels: { color: '#94a3b8' } }
-        },
-        scales: {
-          x: { grid: { color: '#1e293b' }, ticks: { color: '#94a3b8' } },
-          y: { grid: { color: '#1e293b' }, ticks: { color: '#94a3b8' } }
-        }
-      }
-    });
-
-    // 2. Shipment Status Doughnut Chart
-    const statusCtx = document.getElementById('flipkartStatusDonut').getContext('2d');
-    new Chart(statusCtx, {
-      type: 'doughnut',
-      data: {
-        labels: {{ data.chart_data.status_labels | tojson }},
-        datasets: [{
-          data: {{ data.chart_data.status_counts | tojson }},
-          backgroundColor: ['#10b981', '#3b82f6', '#f59e0b', '#ef4444'],
-          borderColor: '#111827',
-          borderWidth: 2
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { position: 'bottom', labels: { color: '#94a3b8', font: { size: 11 } } }
-        }
-      }
-    });
-
-    // 3. Client-Side Filtering for Orders Audit Table
-    function filterOrdersTable() {
-      const query = document.getElementById('orderSearch').value.toLowerCase().trim();
-      const statusFilter = document.getElementById('statusFilter').value;
-      const pnlFilter = document.getElementById('pnlFilter').value;
-
-      const rows = document.querySelectorAll('#ordersAuditTable tbody tr');
-      let visible = 0;
-
-      rows.forEach(row => {
-        const text = row.innerText.toLowerCase();
-        const status = row.dataset.status || '';
-        const returnType = row.dataset.return || '';
-        const pnl = row.dataset.pnl || '';
-
-        const matchQuery = !query || text.includes(query);
-        let matchStatus = true;
-        if (statusFilter === 'DELIVERED') matchStatus = (status === 'DELIVERED' && returnType === 'NONE');
-        else if (statusFilter === 'SHIPPED') matchStatus = (status === 'SHIPPED');
-        else if (statusFilter === 'RTO') matchStatus = returnType.includes('RTO');
-        else if (statusFilter === 'Customer Return') matchStatus = returnType.includes('Customer');
-
-        const matchPnl = !pnlFilter || pnl === pnlFilter;
-
-        if (matchQuery && matchStatus && matchPnl) {
-          row.style.display = '';
-          visible++;
-        } else {
-          row.style.display = 'none';
-        }
-      });
-
-      const counter = document.getElementById('orderCounter');
-      if (counter) counter.innerText = `Showing ${visible} of ${rows.length} Orders`;
-    }
-
-    function filterDeltaTable(type, btn) {
-      const table = document.getElementById('deltaChangesTable');
-      if (!table) return;
-      const rows = table.querySelectorAll('tbody tr');
-      rows.forEach(r => {
-        const chgType = r.getAttribute('data-chg-type');
-        if (!chgType) return;
-        if (type === 'ALL' || chgType === type) {
-          r.style.display = '';
-        } else {
-          r.style.display = 'none';
-        }
-      });
-      if (btn) {
-        document.querySelectorAll('.delta-filter-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-      }
-    }
-
     function filterCatalogTable() {
       const q = document.getElementById('catalogSearch').value.toLowerCase().trim();
       const rows = document.querySelectorAll('#flipkartCatalogTable tbody tr');
@@ -622,15 +560,16 @@
       });
     }
 
+    {% if is_admin %}
     function clearFlipkartCatalog() {
-      if (!confirm("⚠️ Kya aap Flipkart uploaded catalog data delete karna chahte hain?")) return;
+      if (!confirm("⚠️ Are you sure you want to clear the uploaded Flipkart catalog data?")) return;
       fetch('/api/flipkart/clear-catalog', { method: 'POST' })
         .then(async res => {
         const txt = await res.text();
         try {
           return JSON.parse(txt);
         } catch (e) {
-          throw new Error(`Server returned HTTP ${res.status} (Render deploy/restart ho raha hoga — 30 sec baad retry karein)`);
+          throw new Error(`Server returned HTTP ${res.status}. Please retry in 30 seconds.`);
         }
       })
         .then(d => {
@@ -659,7 +598,7 @@
         try {
           return JSON.parse(txt);
         } catch (e) {
-          throw new Error(`Server returned HTTP ${res.status} (Render deploy/restart ho raha hoga — 30 sec baad retry karein)`);
+          throw new Error(`Server returned HTTP ${res.status}. Please retry in 30 seconds.`);
         }
       })
       .then(data => {
@@ -684,94 +623,146 @@
         alert('Upload failed: ' + err);
       });
     }
-
-    function resetOrderFilters() {
-      document.getElementById('orderSearch').value = '';
-      document.getElementById('statusFilter').value = '';
-      document.getElementById('pnlFilter').value = '';
-      filterOrdersTable();
-    }
-
-    let fkChart = null;
-    async function loadFlipkartChart(pid = 'ALL') {
-      try {
-        const res = await fetch('/api/flipkart/price-history?pid=' + encodeURIComponent(pid));
-        const d = await res.json();
-        document.getElementById('fkChartTitle').textContent = d.title || pid;
-        const ctx = document.getElementById('fkPriceChart').getContext('2d');
-        if (fkChart) fkChart.destroy();
-        fkChart = new Chart(ctx, {
-          type: 'line',
-          data: {
-            labels: (d.timeline || []).map(x => x.dt),
-            datasets: [{ label: 'Selling Price (₹)', data: (d.timeline || []).map(x => x.price), borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.15)', fill: true, tension: 0.3, pointRadius: 4 }]
-          },
-          options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { ticks: { color: '#9ca3af' } }, y: { ticks: { color: '#9ca3af' } } } }
-        });
-      } catch (e) {}
-    }
-    document.addEventListener('DOMContentLoaded', () => loadFlipkartChart('ALL'));
-  </script>
-
-  {% include '_gemini_widget.html' %}
-  <!-- 📊 Flipkart Seller Listings & Bank Settlement (.xls/.xlsx) -->
-  <div style="max-width:1400px;margin:28px auto;padding:20px;background:#111827;border:1px solid #1f2937;border-radius:14px;">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
-      <div>
-        <h2 style="margin:0;font-size:18px;color:#f8fafc;">📊 Flipkart Seller Listings & Bank Settlement ({{ seller_listings|length if seller_listings else 0 }} SKUs)</h2>
-        <p style="margin:4px 0 0;font-size:12px;color:#94a3b8;">Daily Flipkart Seller Excel (.xls / .xlsx) upload karein — Product Title, Seller SKU Id, Listing Status, MRP, Selling Price &amp; Bank Settlement</p>
-      </div>
-      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-        <input type="text" id="sellerXlsSearch" placeholder="Search SKU or Title..." oninput="filterSellerXls()" style="padding:8px 12px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:13px;">
-        <button type="button" onclick="document.getElementById('sellerXlsInput').click()" style="background:#10b981;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-weight:700;font-size:13px;cursor:pointer;">
-          📤 Upload Seller Excel (.xls/.xlsx)
-        </button>
-        <input type="file" id="sellerXlsInput" accept=".xls,.xlsx" style="display:none;" onchange="uploadSellerXls(this)">
-      </div>
-    </div>
-
-    {% if seller_listings %}
-    <div style="overflow-x:auto;max-height:520px;overflow-y:auto;border:1px solid #1f2937;border-radius:10px;">
-      <table id="sellerXlsTable" style="width:100%;border-collapse:collapse;font-size:13px;">
-        <thead style="position:sticky;top:0;background:#0f172a;z-index:1;">
-          <tr>
-            <th style="text-align:left;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Product Title</th>
-            <th style="text-align:left;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Seller SKU Id</th>
-            <th style="text-align:left;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Listing Status</th>
-            <th style="text-align:right;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">MRP</th>
-            <th style="text-align:right;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Your Selling Price</th>
-            <th style="text-align:right;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Bank Settlement</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for s in seller_listings %}
-          <tr class="seller-xls-row" style="border-bottom:1px solid #1f2937;">
-            <td style="padding:10px 12px;color:#f1f5f9;">{{ s.product_title }}</td>
-            <td style="padding:10px 12px;color:#38bdf8;font-family:monospace;">{{ s.seller_sku_id }}</td>
-            <td style="padding:10px 12px;">
-              <span style="padding:3px 8px;border-radius:999px;font-size:11px;font-weight:700;background:{{ 'rgba(16,185,129,0.15)' if s.listing_status == 'ACTIVE' else 'rgba(239,68,68,0.15)' }};color:{{ '#34d399' if s.listing_status == 'ACTIVE' else '#f87171' }};">{{ s.listing_status }}</span>
-            </td>
-            <td style="padding:10px 12px;text-align:right;color:#94a3b8;">₹{{ "%.0f"|format(s.mrp or 0) }}</td>
-            <td style="padding:10px 12px;text-align:right;color:#f8fafc;font-weight:700;">₹{{ "%.0f"|format(s.selling_price or 0) }}</td>
-            <td style="padding:10px 12px;text-align:right;color:#34d399;font-weight:700;">₹{{ "%.0f"|format(s.bank_settlement or 0) }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% else %}
-    <div style="padding:24px;text-align:center;color:#64748b;border:1px dashed #334155;border-radius:10px;">
-      Abhi tak koi Flipkart Seller Excel upload nahi hua hai. Upar "Upload Seller Excel (.xls/.xlsx)" button se file upload karein.
-    </div>
     {% endif %}
-  </div>
 
-  <script>
-    function filterSellerXls() {
-      const q = (document.getElementById('sellerXlsSearch').value || '').toLowerCase();
-      document.querySelectorAll('.seller-xls-row').forEach(tr => {
-        tr.style.display = tr.innerText.toLowerCase().includes(q) ? '' : 'none';
+    {% if is_admin %}
+    async function saveSingleBulkSku(btn) {
+      const row = btn.closest('.bulk-review-row');
+      const input = row.querySelector('.bulk-sku-input');
+      const clean_sku = (input && input.value || '').trim();
+      if (!clean_sku) { alert('Please enter a Clean SKU name.'); return; }
+      btn.disabled = true; btn.textContent = '...';
+      try {
+        const res = await fetch('/api/flipkart/sku-map/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            raw_sku: input.dataset.rawSku || '',
+            product_name: input.dataset.productName || '',
+            clean_sku
+          })
+        });
+        const data = await res.json();
+        if (data.status === 'SUCCESS') {
+          window.location.reload();
+        } else {
+          alert('Error: ' + (data.message || 'Failed'));
+          btn.disabled = false; btn.textContent = 'Save';
+        }
+      } catch (e) {
+        alert('Save failed: ' + e.message);
+        btn.disabled = false; btn.textContent = 'Save';
+      }
+    }
+    async function saveAllBulkSkus() {
+      const items = [];
+      document.querySelectorAll('.bulk-sku-input').forEach(inp => {
+        const val = (inp.value || '').trim();
+        if (val) {
+          items.push({
+            raw_sku: inp.dataset.rawSku || '',
+            product_name: inp.dataset.productName || '',
+            clean_sku: val
+          });
+        }
       });
+      if (!items.length) { alert('Please enter at least one Clean SKU first.'); return; }
+      const btn = document.getElementById('saveAllBulkBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Saving...'; }
+      try {
+        const res = await fetch('/api/flipkart/sku-map/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items })
+        });
+        const data = await res.json();
+        if (data.status === 'SUCCESS') {
+          alert(`✅ ${data.saved} Clean SKUs saved!`);
+          window.location.reload();
+        } else {
+          alert('Error: ' + (data.message || 'Failed'));
+        }
+      } catch (e) {
+        alert('Save failed: ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '💾 Save All Filled'; }
+      }
+    }
+    function editInlineSku(btn) {
+      const cell = btn.closest('.clean-sku-cell');
+      const current = btn.dataset.cleanSku || '';
+      const rawSku = btn.dataset.rawSku || '';
+      const productName = btn.dataset.productName || '';
+      const previous = [...cell.childNodes];
+      cell.innerHTML = `
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input type="text" class="inline-sku-input" style="padding:5px 8px;border-radius:6px;border:1px solid #3b82f6;background:#0f172a;color:#f8fafc;font-size:12px;width:210px;">
+          <button type="button" class="inline-save-btn" style="background:#3b82f6;color:#fff;border:none;padding:5px 10px;border-radius:6px;font-weight:700;font-size:11px;cursor:pointer;">Save</button>
+          <button type="button" class="inline-cancel-btn" style="background:#334155;color:#e2e8f0;border:none;padding:5px 8px;border-radius:6px;font-size:11px;cursor:pointer;">✕</button>
+        </div>`;
+      const inp = cell.querySelector('.inline-sku-input');
+      inp.value = current;
+      inp.focus();
+      const saveBtn = cell.querySelector('.inline-save-btn');
+      saveBtn.dataset.rawSku = rawSku;
+      saveBtn.dataset.productName = productName;
+      saveBtn.onclick = () => saveInlineSku(saveBtn);
+      cell.querySelector('.inline-cancel-btn').onclick = () => { cell.replaceChildren(...previous); };
+    }
+    async function saveInlineSku(btn) {
+      const cell = btn.closest('.clean-sku-cell');
+      const input = cell.querySelector('.inline-sku-input');
+      const clean_sku = (input && input.value || '').trim();
+      if (!clean_sku) { alert('Please enter a Clean SKU name.'); return; }
+      btn.disabled = true;
+      btn.textContent = '...';
+      try {
+        const res = await fetch('/api/flipkart/sku-map/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            raw_sku: btn.dataset.rawSku || '',
+            product_name: btn.dataset.productName || '',
+            clean_sku
+          })
+        });
+        const data = await res.json();
+        if (data.status === 'SUCCESS') {
+          const rawSku = btn.dataset.rawSku || '';
+          const productName = btn.dataset.productName || '';
+          cell.innerHTML = `<span class="clean-sku-text" style="color:#e2e8f0;font-weight:600;"></span><span style="margin-left:6px;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(168,85,247,0.18);color:#c084fc;">MANUAL</span><button type="button" class="re-edit-btn" title="Edit Clean SKU" style="margin-left:6px;background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:12px;padding:2px 4px;">✏️</button>`;
+          cell.firstChild.textContent = data.clean_sku;
+          const eb = cell.querySelector('.re-edit-btn');
+          eb.dataset.rawSku = rawSku; eb.dataset.productName = productName; eb.dataset.cleanSku = data.clean_sku;
+          eb.onclick = () => editInlineSku(eb);
+        } else {
+          alert('Error: ' + (data.message || 'Failed'));
+          btn.disabled = false;
+          btn.textContent = 'Save';
+        }
+      } catch (e) {
+        alert('Save failed: ' + e.message);
+        btn.disabled = false;
+        btn.textContent = 'Save';
+      }
+    }
+    async function uploadPromoXls(input) {
+      if (!input.files || !input.files[0]) return;
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      try {
+        const res = await fetch('/api/flipkart/upload-promo-xls', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (data.status === 'SUCCESS') {
+          alert(`🏷️ Discount Excel applied!\nMatched: ${data.matched} / ${data.total} listings`);
+          window.location.reload();
+        } else {
+          alert('Upload Error: ' + (data.message || 'Failed'));
+        }
+      } catch (e) {
+        alert('Upload failed: ' + e.message);
+      }
+      input.value = '';
     }
     async function uploadSellerXls(input) {
       if (!input.files || !input.files[0]) return;
@@ -782,7 +773,12 @@
         const txt = await res.text();
         const data = JSON.parse(txt);
         if (data.status === 'SUCCESS') {
-          alert(`✅ ${data.saved} Seller SKUs saved & updated!`);
+          const s = data.sku_summary || {};
+          alert(
+            `✅ ${data.saved} Seller SKUs saved!\n` +
+            `New Added: ${s.added_count ?? 0} | Missing: ${s.missing_count ?? 0}\n` +
+            `Already Known: ${s.already_known ?? 0} | Newly Cleaned: ${s.newly_cleaned ?? 0} | Needs Review: ${s.needs_review ?? 0}`
+          );
           window.location.reload();
         } else {
           alert('Upload Error: ' + (data.message || 'Failed'));
@@ -792,6 +788,7 @@
       }
       input.value = '';
     }
+    {% endif %}
   </script>
 </body>
 </html>

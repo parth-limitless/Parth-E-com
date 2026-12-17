@@ -2,7 +2,7 @@
 Spice Nest Hub - Automated Daily 8:00 AM Browser Console Runner
 ===============================================================
 Automatically opens Flipkart, Meesho, and Amazon Storefront in real Chrome,
-injects the verified console JS scrapers (auto-syncing JSON to localhost:5000),
+uploads the downloaded JSON from Python so marketplace pages never see the token,
 and triggers the 23-ASIN Amazon Watchlist live price check.
 
 Usage:
@@ -19,15 +19,14 @@ import logging
 import os
 import sqlite3
 import sys
-import urllib.request
 from pathlib import Path
 
-if sys.stdout.encoding != "utf-8":
+if sys.stdout.encoding.lower().replace("-", "") != "utf8" and hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 INNER_DIR = Path(__file__).resolve().parent
 REPO_ROOT = INNER_DIR.parent
-DB_PATH = INNER_DIR / "spicenest.db"
+from hub_config import DB_PATH
 LOG_DIR = INNER_DIR / "logs"
 LOG_DIR.mkdir(exist_ok=True)
 HUB_BASE = os.environ.get("SPICENEST_HUB_URL", "http://127.0.0.1:5000").rstrip("/")
@@ -50,7 +49,7 @@ JOBS = {
     },
     "meesho": {
         "url": "https://www.meesho.com/SpiceNestImpexPrivateLimited?ms=2",
-        "scripts": [Path(r"d:\e com - sep\Meesho\111.txt"), REPO_ROOT / "meesho_console_all_pages.js"],
+        "scripts": [REPO_ROOT / "meesho_console_all_pages.js"],
         "timeout_ms": 240_000,
     },
     "amazon": {
@@ -91,10 +90,6 @@ def run_browser_job(name: str, dry_run: bool = False) -> bool:
         return False
 
     js_code = script_path.read_text(encoding="utf-8")
-    # Replace localhost:5000 with HUB_BASE if custom
-    if HUB_BASE != "http://localhost:5000":
-        js_code = js_code.replace("http://localhost:5000", HUB_BASE)
-
     log.info("▶ Starting %s browser job using %s", name.upper(), script_path.name)
     try:
         with sync_playwright() as p:
@@ -113,6 +108,7 @@ def run_browser_job(name: str, dry_run: bool = False) -> bool:
             # Auto-accept alert()/confirm() so console scripts never stall waiting for user click
             alerts = []
             page.on("dialog", lambda d: (alerts.append(d.message), d.accept()))
+            page.on("console", lambda m: log.info("  [JS] %s", m.text))
 
             page.goto(cfg["url"], wait_until="domcontentloaded", timeout=60_000)
             page.wait_for_timeout(4000)
@@ -127,10 +123,15 @@ def run_browser_job(name: str, dry_run: bool = False) -> bool:
             clean_js = "\n".join(
                 ln for ln in js_code.splitlines() if not ln.lstrip().startswith("//")
             ).strip().rstrip(";")
-            page.evaluate(f"async () => {{ return await ({clean_js}); }}")
-            page.wait_for_timeout(2000)
-
-            summary = alerts[-1] if alerts else "Completed without alert"
+            with page.expect_download(timeout=cfg["timeout_ms"]) as pending:
+                page.evaluate(f"async () => {{ return await ({clean_js}); }}")
+            rows = json.loads(pending.value.path().read_text(encoding="utf-8-sig"))
+            if not isinstance(rows, list) or not rows:
+                raise ValueError("No catalog products captured")
+            result = post_to_hub(f"/api/{name}/upload-json", rows)
+            if result.get("status") != "SUCCESS":
+                raise RuntimeError(result.get("message") or "Upload rejected")
+            summary = f"Imported {result.get('total_items', len(rows))} products"
             log.info("✅ %s finished: %s", name.upper(), summary.replace("\n", " | "))
             log_run_to_db(name, "OK", summary)
             browser.close()
@@ -141,27 +142,28 @@ def run_browser_job(name: str, dry_run: bool = False) -> bool:
         return False
 
 
+def post_to_hub(path, payload):
+    import requests
+    from urllib.parse import urlsplit
+    url = urlsplit(HUB_BASE)
+    if url.scheme != "https" and url.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError("Remote Hub requires HTTPS")
+    token = os.environ.get("SPICE_NEST_AUTOMATION_TOKEN", "").strip()
+    if not token:
+        raise ValueError("Set SPICE_NEST_AUTOMATION_TOKEN in the Hub environment")
+    response = requests.post(HUB_BASE + path, json=payload, timeout=180, allow_redirects=False,
+                             headers={"Authorization": f"Bearer {token}"})
+    response.raise_for_status()
+    return response.json()
+
+
 def run_amazon_watchlist() -> bool:
     log.info("▶ Starting Amazon 23-ASIN Watchlist check via %s", HUB_BASE)
     try:
-        req = urllib.request.Request(
-            f"{HUB_BASE}/api/amazon/watchlist/check",
-            data=json.dumps({"only_missing": False}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=180) as r:
-            res = json.loads(r.read().decode("utf-8"))
-        # 1 automatic retry pass for any temporarily rate-limited ASINs
+        path = "/api/amazon/watchlist/check"
+        res = post_to_hub(path, {"only_missing": False})
         if res.get("updated", 0) < res.get("checked", 0):
-            req2 = urllib.request.Request(
-                f"{HUB_BASE}/api/amazon/watchlist/check",
-                data=json.dumps({"only_missing": True}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req2, timeout=120) as r2:
-                res2 = json.loads(r2.read().decode("utf-8"))
+            res2 = post_to_hub(path, {"only_missing": True})
             res["retry_updated"] = res2.get("updated", 0)
         detail = json.dumps(res)
         log.info("✅ Amazon Watchlist finished: %s", detail)
@@ -192,18 +194,17 @@ def main():
     log.info("🌶️ SPICE NEST DAILY 8AM AUTOMATION RUNNER (platform=%s, dry_run=%s)", args.platform, args.dry_run)
     log.info("=" * 60)
 
-    if args.platform == "all":
-        for name in ("flipkart", "meesho", "amazon"):
-            run_browser_job(name, dry_run=args.dry_run)
-        if not args.dry_run:
-            run_amazon_watchlist()
-    elif args.platform == "watchlist":
-        if not args.dry_run:
-            run_amazon_watchlist()
-    else:
-        run_browser_job(args.platform, dry_run=args.dry_run)
-
-    log.info("🏁 Daily automation cycle finished.")
+    jobs = ("flipkart", "meesho", "amazon", "watchlist") if args.platform == "all" else [args.platform]
+    results = []
+    for name in jobs:
+        if name == "watchlist":
+            if not args.dry_run:
+                results.append(run_amazon_watchlist())
+        else:
+            results.append(run_browser_job(name, dry_run=args.dry_run))
+    if not all(results):
+        raise SystemExit(1)
+    log.info("Daily automation cycle finished.")
 
 
 if __name__ == "__main__":

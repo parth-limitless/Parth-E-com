@@ -12,7 +12,6 @@
 // - Jab tak store ke saare 86 products capture nahi ho jate, tab tak automatic NEXT karega.
 // - Screen par LIVE banner me dikhayega: "Page 6... Total 60 Products", "Page 8... Total 86 Products".
 // - Khatam hote hi `meesho_all_86_products_YYYY-MM-DD.json` file download kar dega!
-// - Local Hub (localhost:5000) me direct sync kar dega!
 // ==============================================================================
 
 (async () => {
@@ -79,13 +78,64 @@
         const cardText = a.innerText.trim().replace(/\n+/g, ' | ');
         const img = a.querySelector("img");
         const imgSrc = img ? (img.currentSrc || img.src || img.getAttribute("src") || "") : "";
+        const imgAlt = img ? (img.getAttribute("alt") || img.getAttribute("title") || "") : "";
+
+        // ROBUST TITLE EXTRACTION (Ignores "+5 More", "Free Delivery", badges):
+        const rawLines = a.innerText.trim().split('\n').map(s => s.trim()).filter(Boolean);
+        const validTitleLines = rawLines.filter(line => {
+          if (/^\+\d+\s*more/i.test(line)) return false; // ignores "+5 More", "+3 More"
+          if (/^(free\s*delivery|delivery\s*₹?\d+|special\s*price|best\s*seller|trending|deals?)/i.test(line)) return false;
+          if (/^₹\s*\d+/i.test(line)) return false; // ignores price
+          if (/^\d+(\.\d+)?\s*[★*]/i.test(line)) return false; // ignores rating
+          if (/^\d+\s*reviews?/i.test(line)) return false; // ignores reviews
+          if (/^\d+%\s*off/i.test(line)) return false; // ignores % off
+          return true;
+        });
+
+        let title = validTitleLines[0] || "";
+
+        // Fallback 1: Image Alt attribute
+        if ((!title || title.length < 4 || title.toLowerCase().includes("more")) && imgAlt && imgAlt.trim().length > 3) {
+          title = imgAlt.trim();
+        }
+
+        // Fallback 2: URL Slug (Extracts exact product name from meesho.com/name-slug/p/pid)
+        if (!title || title.length < 4 || title.toLowerCase().includes("more")) {
+          try {
+            const slugMatch = a.pathname.match(/\/(.*?)\/p\//i) || a.href.match(/meesho\.com\/(.*?)\/p\//i);
+            if (slugMatch && slugMatch[1]) {
+              title = slugMatch[1]
+                .split('-')
+                .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+                .join(' ');
+            }
+          } catch(e) {}
+        }
+
+        if (!title) title = "Spice Nest Product";
+
+        const priceMatch = cardText.match(/₹\s*([\d,]+)/);
+        const price = priceMatch ? parseFloat(priceMatch[1].replace(/,/g, '')) : null;
+
+        const mrpMatches = [...cardText.matchAll(/₹\s*([\d,]+)/g)];
+        const mrp = mrpMatches.length > 1 ? parseFloat(mrpMatches[1][1].replace(/,/g, '')) : price;
+
+        const ratingMatch = cardText.match(/(\d+\.\d+)\s*[★*]/);
+        const rating = ratingMatch ? parseFloat(ratingMatch[1]) : null;
 
         items.set(pid, {
           id: pid,
           product_id: pid,
+          name: title,
+          title: title,
+          price: price,
+          mrp: mrp,
+          rating: rating,
           url: a.href,
+          product_url: a.href,
           text: cardText,
-          img: imgSrc
+          img: imgSrc,
+          image_url: imgSrc
         });
       }
     });
@@ -233,24 +283,5 @@
   a.click();
   document.body.removeChild(a);
 
-  // Step D: Auto-Sync to Hub (if running)
-  let directSynced = false;
-  try {
-    updateBanner("🔄 Auto-syncing to Spice Nest Hub (localhost:5000)...");
-    const res = await fetch("http://localhost:5000/api/meesho/upload-json", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Accept": "application/json" },
-      body: JSON.stringify(allItems)
-    });
-    if (res.ok) {
-      directSynced = true;
-      updateBanner(`🎉 100% Synced to Hub! (${allItems.length} Items)`);
-    }
-  } catch (err) {}
-
-  if (directSynced) {
-    alert(`🎉 SUCCESS!\n\n• Meesho ke sabhi ${currentPage} pages se total ${allItems.length} products capture ho gaye!\n• JSON file automatically download ho gayi: meesho_all_${allItems.length}_products_${todayStr}.json\n• Spice Nest Hub (localhost:5000) me direct sync ho gaya hai!`);
-  } else {
-    alert(`✅ SUCCESS!\n\n• Meesho ke sabhi ${currentPage} pages se total ${allItems.length} products capture ho gaye!\n• JSON file automatically download ho gayi: meesho_all_${allItems.length}_products_${todayStr}.json\n\nAap is file ko Spice Nest Hub par "📤 Upload Meesho JSON" button se upload kar sakte hain!`);
-  }
+  console.log("Downloaded JSON. For manual imports, select this file in Hub > Admin Uploads.");
 })();

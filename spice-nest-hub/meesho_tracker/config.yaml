@@ -32,7 +32,7 @@ guards:
   empty_fields_threshold_pct: 20.0
 
 storage:
-  db_path: "spicenest.db"
+  # Uses the shared Hub database unless explicitly overridden.
   raw_dir: "./raw"
   output_dir: "./output"
   logs_dir: "./logs"

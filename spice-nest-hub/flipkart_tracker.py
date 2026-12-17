@@ -9,11 +9,10 @@ import json
 import time
 import base64
 import sqlite3
-import random
+from verified_data import install_reporting_views
 import datetime as dt
 import re
 import csv
-import shutil
 from typing import Dict, Any, List, Optional
 import urllib.request
 import urllib.parse
@@ -23,15 +22,10 @@ import urllib.error
 if sys.stdout.encoding != 'utf-8':
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
-DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spicenest.db")
+from hub_config import DB_PATH as DEFAULT_DB_PATH
 
 FLIPKART_AUTH_URL = "https://api.flipkart.net/oauth-service/oauth/token"
 FLIPKART_SHIPMENT_FILTER_URL = "https://api.flipkart.net/sellers/v3/shipments/filter"
-
-DEFAULT_MARKETPLACE_FEE_PCT = 0.22
-RTO_REVERSE_SHIPPING_LOSS = 65.0      # Reverse shipping courier loss on RTO
-CUSTOMER_RETURN_DAMAGE_LOSS = 140.0   # Reverse shipping + packaging damage loss
-
 
 # ------------------------------------------------------------------------------
 # 1. Database Schema
@@ -49,7 +43,7 @@ def init_flipkart_db(conn: Optional[sqlite3.Connection] = None, db_path: str = D
             sku TEXT PRIMARY KEY,
             product_title TEXT,
             unit_cost REAL NOT NULL,
-            packaging_cost REAL DEFAULT 15.0
+            packaging_cost REAL
         );
 
         CREATE TABLE IF NOT EXISTS flipkart_orders (
@@ -81,20 +75,6 @@ def init_flipkart_db(conn: Optional[sqlite3.Connection] = None, db_path: str = D
         CREATE INDEX IF NOT EXISTS idx_fk_status ON flipkart_orders(shipment_status);
         """)
 
-        # Seed initial SKU manufacturing costs if table is empty
-        cnt = conn.execute("SELECT count(*) FROM sku_costs").fetchone()[0]
-        if cnt == 0:
-            conn.executemany("""
-            INSERT OR REPLACE INTO sku_costs (sku, product_title, unit_cost, packaging_cost)
-            VALUES (?, ?, ?, ?)
-            """, [
-                ("SN-CHILLI-500", "Kashmiri Lal Mirch (500g)", 195.0, 18.0),
-                ("SN-TURMERIC-500", "Organic Salem Turmeric Powder (500g)", 130.0, 18.0),
-                ("SN-GARAM-250", "Royal Shahi Garam Masala (250g)", 185.0, 15.0),
-                ("SN-CARDAMOM-100", "Whole Green Cardamom 8mm (100g)", 290.0, 12.0),
-                ("SN-JEERA-500", "Jeera Whole Cumin Seeds (500g)", 175.0, 18.0),
-                ("SN-PEPPER-200", "Black Pepper Tellicherry (200g)", 220.0, 15.0)
-            ])
         conn.commit()
     finally:
         if close_after:
@@ -105,13 +85,14 @@ def get_sku_cost_map(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Dict[str, floa
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
-        rows = conn.execute("SELECT * FROM sku_costs").fetchall()
+        install_reporting_views(conn)
+        rows = conn.execute("SELECT * FROM verified_sku_costs").fetchall()
         return {
             r["sku"]: {
                 "unit_cost": float(r["unit_cost"]),
                 "packaging_cost": float(r["packaging_cost"])
             }
-            for r in rows
+            for r in rows if r["packaging_cost"] is not None
         }
     finally:
         conn.close()
@@ -193,14 +174,13 @@ class FlipkartSellerClient:
                     if next_url:
                         time.sleep(1.2)
             except Exception as e:
-                print(f"[Flipkart API Sync Error]: {e}")
-                break
+                raise RuntimeError("Shipment fetch failed") from e
 
         return all_shipments
 
 
 # ------------------------------------------------------------------------------
-# 3. P&L Transformation & Simulation Engine
+# 3. P&L transformation
 # ------------------------------------------------------------------------------
 def process_shipments_to_pnl(shipments: List[Dict[str, Any]], sku_cost_map: Dict[str, Dict[str, float]]) -> List[Dict[str, Any]]:
     processed_records = []
@@ -215,44 +195,41 @@ def process_shipments_to_pnl(shipments: List[Dict[str, Any]], sku_cost_map: Dict
         for item in order_items:
             order_item_id = item.get("orderItemId", "")
             order_id = item.get("orderId", "")
-            order_date = item.get("orderDate", "") or now_str
-            sku = item.get("sku", "UNKNOWN-SKU")
-            fsn = item.get("fsn", "")
-            title = item.get("title") or item.get("productTitle", f"Spice Item ({sku})")
-            qty = int(item.get("quantity", 1))
-            status = str(item.get("status") or item.get("shipmentStatus") or "DELIVERED").upper()
-
-            price_comps = item.get("priceComponents", {})
-            selling_price = float(price_comps.get("sellingPrice", item.get("price", 0.0)))
+            order_date = item.get("orderDate")
+            sku = item.get("sku")
+            fsn = item.get("fsn")
+            title = item.get("title") or item.get("productTitle")
+            status = str(item.get("status") or item.get("shipmentStatus") or "").upper()
+            components = item.get("priceComponents") or {}
+            if not all((order_item_id, order_id, order_date, sku, status)):
+                continue
+            try:
+                qty = int(item.get("quantity"))
+                selling_price = float(components.get("sellingPrice", item.get("price")))
+            except (ValueError, TypeError):
+                continue
+            if qty <= 0 or selling_price < 0:
+                continue
             total_revenue = selling_price * qty
-
-            cost_info = sku_cost_map.get(sku, {"unit_cost": round(selling_price * 0.45, 1), "packaging_cost": 15.0})
-            unit_cogs = cost_info["unit_cost"] + cost_info["packaging_cost"]
-            total_cogs = unit_cogs * qty
-
+            cost = sku_cost_map.get(sku)
+            unit_cogs = cost["unit_cost"] + cost["packaging_cost"] if cost else None
+            total_cogs = unit_cogs * qty if cost else None
             sub_status = str(item.get("subStatus", "")).upper()
             if "RTO" in status or "RTO" in sub_status or "COURIER_RETURN" in status:
                 return_type = "RTO (Courier Return)"
-                shipping_penalty = RTO_REVERSE_SHIPPING_LOSS * qty
-                marketplace_fee = 0.0
-                net_pnl = round(-shipping_penalty, 2)
-            elif "RETURN" in status or "REFUND" in status or "RETURNED" in status:
+            elif "RETURN" in status or "REFUND" in status:
                 return_type = "Customer Return"
-                shipping_penalty = CUSTOMER_RETURN_DAMAGE_LOSS * qty
-                marketplace_fee = round(total_revenue * 0.05, 2)
-                net_pnl = round(- (shipping_penalty + marketplace_fee), 2)
             elif "CANCEL" in status:
                 return_type = "Buyer Cancelled"
-                shipping_penalty = 0.0
-                marketplace_fee = 0.0
-                net_pnl = 0.0
             else:
                 return_type = "NONE"
-                marketplace_fee = round(total_revenue * DEFAULT_MARKETPLACE_FEE_PCT, 2)
-                shipping_penalty = 0.0
-                net_pnl = round(total_revenue - marketplace_fee - total_cogs, 2)
-
-            pnl_status = "PROFIT" if net_pnl > 0 else ("BREAKEVEN" if net_pnl == 0 else "LOSS")
+            marketplace_fee = components.get("marketplaceFee")
+            shipping_penalty = components.get("shippingPenalty")
+            net_pnl = None
+            pnl_status = "UNAVAILABLE"
+            if status == "DELIVERED" and None not in (marketplace_fee, shipping_penalty, total_cogs):
+                net_pnl = round(total_revenue - total_cogs - float(marketplace_fee) - float(shipping_penalty), 2)
+                pnl_status = "PROFIT" if net_pnl > 0 else ("BREAKEVEN" if net_pnl == 0 else "LOSS")
 
             processed_records.append({
                 "order_item_id": order_item_id,
@@ -262,12 +239,12 @@ def process_shipments_to_pnl(shipments: List[Dict[str, Any]], sku_cost_map: Dict
                 "sku": sku,
                 "title": title,
                 "quantity": qty,
-                "selling_price": round(selling_price, 2),
-                "total_revenue": round(total_revenue, 2),
-                "item_unit_cost": round(unit_cogs, 2),
-                "total_cogs": round(total_cogs, 2),
-                "marketplace_fee": round(marketplace_fee, 2),
-                "shipping_penalty": round(shipping_penalty, 2),
+                "selling_price": selling_price,
+                "total_revenue": total_revenue,
+                "item_unit_cost": unit_cogs,
+                "total_cogs": total_cogs,
+                "marketplace_fee": marketplace_fee,
+                "shipping_penalty": shipping_penalty,
                 "net_pnl": net_pnl,
                 "pnl_status": pnl_status,
                 "shipment_status": status,
@@ -281,80 +258,19 @@ def process_shipments_to_pnl(shipments: List[Dict[str, Any]], sku_cost_map: Dict
     return processed_records
 
 
-def generate_simulated_flipkart_shipments(num_orders: int = 50) -> List[Dict[str, Any]]:
-    skus = [
-        ("SN-CHILLI-500", "Kashmiri Lal Mirch (500g)", 420.0),
-        ("SN-TURMERIC-500", "Organic Salem Turmeric Powder (500g)", 290.0),
-        ("SN-GARAM-250", "Royal Shahi Garam Masala (250g)", 380.0),
-        ("SN-CARDAMOM-100", "Whole Green Cardamom 8mm (100g)", 550.0),
-        ("SN-JEERA-500", "Jeera Whole Cumin Seeds (500g)", 340.0),
-        ("SN-PEPPER-200", "Black Pepper Tellicherry (200g)", 460.0)
-    ]
-
-    shipments = []
-    now = dt.datetime.now()
-
-    for i in range(num_orders):
-        days_ago = random.randint(0, 60)
-        order_time = now - dt.timedelta(days=days_ago, hours=random.randint(1, 23), minutes=random.randint(0, 59))
-        sku, title, price = random.choice(skus)
-        qty = random.choice([1, 1, 1, 2, 3])
-
-        roll = random.random()
-        if roll < 0.74:
-            status = "DELIVERED"
-            sub_status = "DELIVERED_TO_BUYER"
-        elif roll < 0.86:
-            status = "RETURNED"
-            sub_status = "RTO_DELIVERED_TO_SELLER"
-        elif roll < 0.94:
-            status = "RETURNED"
-            sub_status = "CUSTOMER_RETURN_DELIVERED"
-        else:
-            status = "SHIPPED"
-            sub_status = "IN_TRANSIT"
-
-        shipments.append({
-            "shipmentId": f"SHP-{90000 + i}",
-            "trackingId": f"FMPC{random.randint(100000000, 999999999)}",
-            "dispatchDate": (order_time + dt.timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S"),
-            "deliveryDate": (order_time + dt.timedelta(days=4)).strftime("%Y-%m-%d %H:%M:%S") if status == "DELIVERED" else "",
-            "orderItems": [{
-                "orderItemId": f"FK-ITEM-{50000 + i}",
-                "orderId": f"OD{random.randint(10000000000000, 99999999999999)}",
-                "orderDate": order_time.strftime("%Y-%m-%d %H:%M:%S"),
-                "fsn": f"SPICE{random.randint(100000, 999999)}",
-                "sku": sku,
-                "title": title,
-                "quantity": qty,
-                "status": status,
-                "subStatus": sub_status,
-                "priceComponents": {
-                    "sellingPrice": price,
-                    "totalPrice": price * qty
-                }
-            }]
-        })
-
-    return shipments
-
-
-def sync_flipkart_orders(db_path: str = DEFAULT_DB_PATH, num_mock_orders: int = 50) -> Dict[str, Any]:
-    """Syncs live orders if API credentials configured, else seeds simulated orders."""
+def sync_flipkart_orders(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
     init_flipkart_db(db_path=db_path)
     client = FlipkartSellerClient()
+    if not client.is_configured():
+        return {"success": False, "count": 0, "is_live": False, "mode": "UNAVAILABLE",
+                "message": "Flipkart API credentials unavailable. Saved orders unchanged."}
+    to_date = dt.datetime.now()
+    try:
+        shipments = client.fetch_shipments_live(to_date - dt.timedelta(days=30), to_date)
+    except RuntimeError:
+        return {"success": False, "count": 0, "is_live": False, "mode": "UNAVAILABLE",
+                "message": "Flipkart API unavailable. Saved orders unchanged."}
     sku_cost_map = get_sku_cost_map(db_path)
-
-    is_live = client.is_configured()
-    if is_live:
-        from_date = dt.datetime.now() - dt.timedelta(days=30)
-        to_date = dt.datetime.now()
-        shipments = client.fetch_shipments_live(from_date, to_date)
-        mode = "LIVE FLIPKART SELLER API"
-    else:
-        shipments = generate_simulated_flipkart_shipments(num_orders=num_mock_orders)
-        mode = "SIMULATION DEMO ENGINE"
-
     processed = process_shipments_to_pnl(shipments, sku_cost_map)
 
     conn = sqlite3.connect(db_path)
@@ -381,8 +297,8 @@ def sync_flipkart_orders(db_path: str = DEFAULT_DB_PATH, num_mock_orders: int = 
     return {
         "success": True,
         "count": len(processed),
-        "mode": mode,
-        "is_live": is_live
+        "mode": "LIVE FLIPKART SELLER API",
+        "is_live": True
     }
 
 
@@ -395,116 +311,53 @@ def get_flipkart_dashboard_analytics(db_path: str = DEFAULT_DB_PATH) -> Dict[str
     conn.row_factory = sqlite3.Row
 
     try:
-        rows = [dict(r) for r in conn.execute("SELECT * FROM flipkart_orders ORDER BY order_date DESC").fetchall()]
+        install_reporting_views(conn)
+        rows = [dict(r) for r in conn.execute("SELECT * FROM verified_flipkart_orders ORDER BY order_date DESC").fetchall()]
     finally:
         conn.close()
 
-    if not rows:
-        client = FlipkartSellerClient()
-        is_live = client.is_configured()
-        return {
-            "kpis": {
-                "total_orders": 0,
-                "total_revenue": 0.0,
-                "total_cogs": 0.0,
-                "total_fee": 0.0,
-                "total_penalties": 0.0,
-                "net_pnl": 0.0,
-                "net_margin_pct": 0.0,
-                "delivered_count": 0,
-                "rto_count": 0,
-                "return_count": 0,
-                "transit_count": 0,
-                "rto_loss": 0.0,
-                "customer_return_loss": 0.0
-            },
-            "sku_list": [],
-            "recent_orders": [],
-            "is_live": is_live,
-            "mode_title": "🟢 LIVE FLIPKART SELLER API" if is_live else "⚡ FLIPKART SELLER DASHBOARD",
-            "chart_data": {
-                "labels": ["No Orders Yet"],
-                "revenue": [0.0],
-                "pnl": [0.0],
-                "fees": [0.0],
-                "status_labels": ["Delivered", "In Transit", "RTO Returns", "Customer Returns"],
-                "status_counts": [0, 0, 0, 0]
-            }
-        }
+    def total(group, *keys):
+        values = [row[key] for row in group for key in keys]
+        return round(sum(values), 2) if values and None not in values else None
 
     total_orders = len(rows)
-    total_revenue = round(sum(r["total_revenue"] for r in rows), 1)
-    total_cogs = round(sum(r["total_cogs"] for r in rows), 1)
-    total_fee = round(sum(r["marketplace_fee"] for r in rows), 1)
-    total_penalties = round(sum(r["shipping_penalty"] for r in rows), 1)
-    net_pnl = round(sum(r["net_pnl"] for r in rows), 1)
-    net_margin_pct = round((net_pnl / total_revenue * 100), 1) if total_revenue > 0 else 0.0
+    total_revenue = total(rows, "total_revenue")
+    total_cogs = total(rows, "total_cogs")
+    total_fee = total(rows, "marketplace_fee")
+    total_penalties = total(rows, "shipping_penalty")
+    net_pnl = total(rows, "net_pnl")
+    net_margin_pct = round(net_pnl / total_revenue * 100, 1) if total_revenue and net_pnl is not None else None
 
     delivered_count = sum(1 for r in rows if r["shipment_status"] == "DELIVERED")
     rto_count = sum(1 for r in rows if "RTO" in r["return_type"])
     return_count = sum(1 for r in rows if "Customer" in r["return_type"])
     transit_count = sum(1 for r in rows if r["shipment_status"] == "SHIPPED")
 
-    rto_loss = round(sum(r["shipping_penalty"] for r in rows if "RTO" in r["return_type"]), 1)
-    customer_return_loss = round(sum(r["shipping_penalty"] + r["marketplace_fee"] for r in rows if "Customer" in r["return_type"]), 1)
+    rto_loss = total([r for r in rows if "RTO" in r["return_type"]], "shipping_penalty")
+    customer_return_loss = total([r for r in rows if "Customer" in r["return_type"]], "shipping_penalty", "marketplace_fee")
 
-    # 1. SKU-Level Profitability Analysis
     from collections import defaultdict
-    sku_agg = defaultdict(lambda: {
-        "sku": "", "title": "", "units": 0, "revenue": 0.0,
-        "cogs": 0.0, "fees": 0.0, "penalties": 0.0, "net_pnl": 0.0,
-        "delivered": 0, "returns": 0
-    })
-
-    for r in rows:
-        sku = r["sku"]
-        sku_agg[sku]["sku"] = sku
-        sku_agg[sku]["title"] = r["title"]
-        sku_agg[sku]["units"] += r["quantity"]
-        sku_agg[sku]["revenue"] += r["total_revenue"]
-        sku_agg[sku]["cogs"] += r["total_cogs"]
-        sku_agg[sku]["fees"] += r["marketplace_fee"]
-        sku_agg[sku]["penalties"] += r["shipping_penalty"]
-        sku_agg[sku]["net_pnl"] += r["net_pnl"]
-        if r["shipment_status"] == "DELIVERED":
-            sku_agg[sku]["delivered"] += r["quantity"]
-        if r["return_type"] != "NONE":
-            sku_agg[sku]["returns"] += r["quantity"]
-
+    by_sku, monthly = defaultdict(list), defaultdict(list)
+    for row in rows:
+        by_sku[row["sku"]].append(row)
+        monthly[row["order_date"][:7]].append(row)
     sku_list = []
-    for sku, s in sku_agg.items():
-        margin = round((s["net_pnl"] / s["revenue"] * 100), 1) if s["revenue"] > 0 else 0.0
-        return_rate = round((s["returns"] / s["units"] * 100), 1) if s["units"] > 0 else 0.0
+    for sku, group in by_sku.items():
+        revenue, pnl = total(group, "total_revenue"), total(group, "net_pnl")
+        units = total(group, "quantity")
+        returns = sum(r["quantity"] for r in group if r["return_type"] != "NONE")
         sku_list.append({
-            "sku": sku,
-            "title": s["title"],
-            "units": s["units"],
-            "revenue": round(s["revenue"], 1),
-            "cogs": round(s["cogs"], 1),
-            "fees": round(s["fees"], 1),
-            "penalties": round(s["penalties"], 1),
-            "net_pnl": round(s["net_pnl"], 1),
-            "margin_pct": margin,
-            "return_rate_pct": return_rate
+            "sku": sku, "title": group[0]["title"], "units": units, "revenue": revenue,
+            "cogs": total(group, "total_cogs"), "fees": total(group, "marketplace_fee"),
+            "penalties": total(group, "shipping_penalty"), "net_pnl": pnl,
+            "margin_pct": round(pnl * 100 / revenue, 1) if revenue and pnl is not None else None,
+            "return_rate_pct": round(returns * 100 / units, 1) if units else None,
         })
-    sku_list.sort(key=lambda x: x["net_pnl"], reverse=True)
-
-    # 2. Month-wise P&L Trend
-    monthly_map = defaultdict(lambda: {"revenue": 0.0, "fees": 0.0, "cogs": 0.0, "pnl": 0.0, "orders": 0, "rto": 0})
-    for r in rows:
-        m_code = r["order_date"][:7] # YYYY-MM
-        monthly_map[m_code]["revenue"] += r["total_revenue"]
-        monthly_map[m_code]["fees"] += r["marketplace_fee"]
-        monthly_map[m_code]["cogs"] += r["total_cogs"]
-        monthly_map[m_code]["pnl"] += r["net_pnl"]
-        monthly_map[m_code]["orders"] += 1
-        if "RTO" in r["return_type"] or "Customer" in r["return_type"]:
-            monthly_map[m_code]["rto"] += 1
-
-    chart_months = sorted(monthly_map.keys())
-    chart_revenue = [round(monthly_map[m]["revenue"], 1) for m in chart_months]
-    chart_pnl = [round(monthly_map[m]["pnl"], 1) for m in chart_months]
-    chart_fees = [round(monthly_map[m]["fees"], 1) for m in chart_months]
+    sku_list.sort(key=lambda x: (x["net_pnl"] is not None, x["net_pnl"]), reverse=True)
+    chart_months = sorted(monthly)
+    chart_revenue = [total(monthly[m], "total_revenue") for m in chart_months]
+    chart_pnl = [total(monthly[m], "net_pnl") for m in chart_months]
+    chart_fees = [total(monthly[m], "marketplace_fee") for m in chart_months]
 
     # Convert month codes to nice labels (e.g. Sep 26)
     chart_labels = []
@@ -536,7 +389,7 @@ def get_flipkart_dashboard_analytics(db_path: str = DEFAULT_DB_PATH) -> Dict[str
         "sku_list": sku_list,
         "recent_orders": rows,
         "is_live": is_live,
-        "mode_title": "🟢 LIVE FLIPKART SELLER API" if is_live else "🟡 SIMULATION DEMO ENGINE",
+        "mode_title": "🟢 LIVE FLIPKART SELLER API" if is_live else "Saved Flipkart orders",
         "chart_data": {
             "labels": chart_labels,
             "revenue": chart_revenue,
@@ -728,8 +581,8 @@ def record_flipkart_snapshot_and_diff(conn: sqlite3.Connection, parsed_items: Li
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             snapshot_id, now_iso, p["product_id"], p["name"], float(p["price"]),
-            float(p.get("mrp") or p["price"]), float(p.get("rating") or 4.1),
-            int(p.get("review_count") or 50), 1 if p.get("in_stock", True) else 0,
+            p.get("mrp"), p.get("rating"),
+            p.get("review_count"), 1 if p.get("in_stock", True) else 0,
             p.get("product_url", ""), p.get("image_url", "")
         ))
 
@@ -853,20 +706,18 @@ def fetch_flipkart_catalog_live(max_pages: int = 6) -> List[Dict[str, Any]]:
                             selling_price = None
                             mrp = None
                             for pr in prices:
+                                if pr.get("value") is None:
+                                    continue
                                 if pr.get("strikeOff"):
-                                    mrp = float(pr.get("value", 0))
+                                    mrp = float(pr["value"])
                                 else:
-                                    selling_price = float(pr.get("value", 0))
-                            if selling_price is None and prices:
-                                selling_price = float(prices[0].get("value", 0))
-                            if mrp is None:
-                                mrp = selling_price if selling_price else 199.0
+                                    selling_price = float(pr["value"])
                             if selling_price is None:
-                                selling_price = mrp
+                                continue
 
                             rating_data = pi.get("rating", {})
-                            rating = float(rating_data.get("average") or 4.1)
-                            reviews = int(rating_data.get("reviewCount") or 50)
+                            rating = rating_data.get("average")
+                            reviews = rating_data.get("reviewCount")
                             avail = pi.get("availability", {})
                             in_stock = 1 if (avail.get("displayState") == "IN_STOCK") else 0
 
@@ -905,7 +756,6 @@ def sync_flipkart_catalog(db_path: str = DEFAULT_DB_PATH, use_live: bool = True)
     3. Records snapshot & performs delta diff (hikes, drops, OOS, delisted)
     4. Syncs seller orders & P&L
     5. Exports updated flipkart_catalog.json and flipkart_catalog.csv
-    6. Syncs database to root spicenest.db
     """
     now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -918,7 +768,6 @@ def sync_flipkart_catalog(db_path: str = DEFAULT_DB_PATH, use_live: bool = True)
         os.path.join(root_dir, "flipkart_catalog.json")
     ]
     csv_path = os.path.join(dir_name, "flipkart_catalog.csv")
-    root_db = os.path.join(root_dir, "spicenest.db")
 
     # 1. Fetch live products if requested
     live_items = []
@@ -928,29 +777,9 @@ def sync_flipkart_catalog(db_path: str = DEFAULT_DB_PATH, use_live: bool = True)
         except Exception:
             live_items = []
 
-    # Fallback to existing JSON catalog if live fetch returned nothing
-    existing_items = []
-    for jp in json_paths:
-        if os.path.exists(jp):
-            try:
-                with open(jp, "r", encoding="utf-8") as f:
-                    existing_items = json.load(f)
-                    if existing_items:
-                        break
-            except Exception:
-                pass
-
-    if not live_items and not existing_items:
-        # Load from DB if neither is available
-        conn_temp = sqlite3.connect(db_path)
-        conn_temp.row_factory = sqlite3.Row
-        try:
-            db_existing = conn_temp.execute("SELECT * FROM flipkart_catalog").fetchall()
-            existing_items = [dict(r) for r in db_existing]
-        finally:
-            conn_temp.close()
-
-    items_to_process = live_items if live_items else existing_items
+    if not live_items:
+        return {"status": "UNAVAILABLE", "synced_items_count": 0, "orders_synced": 0}
+    items_to_process = live_items
 
     # 2. Database update
     conn = sqlite3.connect(db_path)
@@ -989,8 +818,8 @@ def sync_flipkart_catalog(db_path: str = DEFAULT_DB_PATH, use_live: bool = True)
                     last_seen=excluded.last_seen
             """, (
                 p["product_id"], p["name"], float(p["price"]),
-                float(p.get("mrp") or p["price"]), float(p.get("rating") or 4.1),
-                int(p.get("review_count") or 50), 1 if p.get("in_stock", 1) else 0,
+                p.get("mrp"), p.get("rating"),
+                p.get("review_count"), 1 if p.get("in_stock", 1) else 0,
                 p.get("image_url", ""), p.get("product_url", ""), now_iso
             ))
 
@@ -1004,7 +833,7 @@ def sync_flipkart_catalog(db_path: str = DEFAULT_DB_PATH, use_live: bool = True)
         conn.close()
 
     # 4. Sync Orders & P&L
-    orders_res = sync_flipkart_orders(db_path=db_path, num_mock_orders=50)
+    orders_res = sync_flipkart_orders(db_path=db_path)
 
     # 5. Export updated flipkart_catalog.json and flipkart_catalog.csv
     for jp in set(json_paths):
@@ -1022,13 +851,6 @@ def sync_flipkart_catalog(db_path: str = DEFAULT_DB_PATH, use_live: bool = True)
                 w.writerow([p["product_id"], p["name"], p["price"], p["mrp"], p["rating"], p["review_count"], bool(p["in_stock"]), p.get("image_url", ""), p.get("product_url", "")])
     except Exception as e:
         print(f"Notice: unable to write {csv_path}: {e}")
-
-    # 6. Sync SQLite database to root spicenest.db
-    if os.path.exists(db_path) and os.path.abspath(db_path) != os.path.abspath(root_db):
-        try:
-            shutil.copy2(db_path, root_db)
-        except Exception:
-            pass
 
     return {
         "status": "SUCCESS",

@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Decisions — Spice Nest Hub 2.0</title>
+  <style>
+    :root { --bg:#0b1120; --card:#111827; --border:#1f2937; --text:#e2e8f0; --muted:#94a3b8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+    header { background:#0f172a; border-bottom:1px solid var(--border); padding:14px 24px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }
+    nav a { color:#cbd5e1; text-decoration:none; margin-right:14px; font-size:13px; font-weight:600; }
+    nav a.active, nav a:hover { color:#38bdf8; }
+    .wrap { max-width:1440px; margin:20px auto; padding:0 18px; }
+    .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin-bottom:16px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px 16px; }
+    .card .lbl { font-size:11px; color:var(--muted); text-transform:uppercase; font-weight:700; }
+    .card .val { font-size:24px; font-weight:800; margin-top:4px; }
+    .toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:14px; background:var(--card); border:1px solid var(--border); padding:12px; border-radius:12px; }
+    .toolbar input, .toolbar select { background:#0f172a; color:var(--text); border:1px solid #334155; border-radius:8px; padding:7px 10px; font-size:13px; }
+    .btn { border:none; border-radius:8px; padding:8px 14px; font-weight:700; font-size:13px; cursor:pointer; }
+    .btn-primary { background:#10b981; color:#fff; }
+    .btn-blue { background:#3b82f6; color:#fff; }
+    .btn-red { background:#ef4444; color:#fff; }
+    .btn-slate { background:#1e293b; color:#e2e8f0; border:1px solid #334155; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th { text-align:left; padding:10px 12px; background:#0f172a; color:var(--muted); font-size:11px; text-transform:uppercase; border-bottom:1px solid var(--border); }
+    td { padding:11px 12px; border-bottom:1px solid var(--border); vertical-align:top; }
+    tr:hover td { background:#162033; }
+    .badge { padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; display:inline-block; }
+    .b-Critical { background:rgba(239,68,68,0.2); color:#f87171; }
+    .b-High { background:rgba(245,158,11,0.2); color:#fbbf24; }
+    .b-Opportunity { background:rgba(16,185,129,0.2); color:#34d399; }
+    .health-bar { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; font-size:11px; }
+    .health-pill { padding:4px 10px; border-radius:999px; border:1px solid #334155; background:#0f172a; }
+    .drawer { position:fixed; top:var(--hub-nav-height); bottom:0; right:0; width:min(540px,100vw); box-sizing:border-box; background:#0f172a; border-left:1px solid #334155; padding:20px; overflow-y:auto; z-index:9999; display:none; box-shadow:-12px 0 40px rgba(0,0,0,0.6); }
+    pre { background:#020617; padding:10px; border-radius:8px; overflow-x:auto; font-size:12px; color:#93c5fd; }
+  </style>
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
+</head>
+<body>
+  {% include "_compare_nav.html" %}
+  <header>
+    <div>
+      <strong style="font-size:16px;color:#f8fafc;">🌶️ Spice Nest Hub 2.0 — Decisions</strong>
+      <span style="margin-left:10px;font-size:12px;color:#94a3b8;">Role: <b>{{ actor.role }}</b> ({{ actor.username }})</span>
+    </div>
+    <nav>
+      <a href="/decisions" class="active">Decisions</a>
+      <a href="/simulator">Simulator</a>
+      <a href="/analytics">Analytics</a>
+      <a href="/reports/ceo">CEO Report</a>
+      <a href="/clv">CLV</a>
+    </nav>
+  </header>
+
+  <div class="wrap">
+    <!-- Data Health Bar -->
+    <div class="health-bar">
+      {% for s in health.sources %}
+      <span class="health-pill" title="{{ s.next_step or 'Source active' }}">
+        <b style="color:{{ '#34d399' if s.status=='OK' else '#fbbf24' }};">{{ '●' if s.status=='OK' else '○' }}</b>
+        {{ s.source }}: {{ s.rows }}
+      </span>
+      {% endfor %}
+      <span class="health-pill" id="liveUpdatedPill" style="margin-left:auto;color:#38bdf8;">Last checked: {{ health.checked_at }}</span>
+    </div>
+
+    <!-- Summary Cards -->
+    <div class="cards">
+      <div class="card"><div class="lbl">Critical Risks</div><div class="val" style="color:#f87171;">{{ summary.critical }}</div></div>
+      <div class="card"><div class="lbl">High Priority</div><div class="val" style="color:#fbbf24;">{{ summary.high }}</div></div>
+      <div class="card"><div class="lbl">Opportunities</div><div class="val" style="color:#34d399;">{{ summary.opportunity }}</div></div>
+      <div class="card"><div class="lbl">Pending Actual Loss</div><div class="val" style="color:#fca5a5;">₹{{ "%.2f"|format(summary.actual_loss_inr) }}</div></div>
+    </div>
+
+    <!-- Filters + Run Analysis -->
+    <form class="toolbar" method="get" action="/decisions">
+      <input type="date" id="asOfDate" value="{{ today_ist }}" title="Business Date (IST)">
+      <select name="status">
+        <option value="pending" {{ 'selected' if filters.status=='pending' }}>Pending</option>
+        <option value="approved" {{ 'selected' if filters.status=='approved' }}>Approved</option>
+        <option value="rejected" {{ 'selected' if filters.status=='rejected' }}>Rejected</option>
+        <option value="completed" {{ 'selected' if filters.status=='completed' }}>Completed</option>
+        <option value="all" {{ 'selected' if filters.status=='all' }}>All Statuses</option>
+      </select>
+      <select name="priority">
+        <option value="all" {{ 'selected' if filters.priority=='all' }}>All Priorities</option>
+        <option value="Critical" {{ 'selected' if filters.priority=='Critical' }}>Critical</option>
+        <option value="High" {{ 'selected' if filters.priority=='High' }}>High</option>
+        <option value="Opportunity" {{ 'selected' if filters.priority=='Opportunity' }}>Opportunity</option>
+      </select>
+      <input type="text" name="q" value="{{ filters.q }}" placeholder="Search SKU, rule, reason...">
+      <button type="submit" class="btn btn-slate">Filter</button>
+      {% if actor.role == 'Admin' %}
+      <button type="button" id="runBtn" onclick="runAnalysis()" class="btn btn-primary" style="margin-left:auto;">▶ Run Analysis (D1–D6)</button>
+      {% endif %}
+    </form>
+
+    <!-- Action Queue -->
+    <div class="card" style="padding:0;overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Priority</th>
+            <th>Rule</th>
+            <th>Decision & Reason</th>
+            <th>SKU / Platform</th>
+            <th>Confidence</th>
+            <th>Status</th>
+            <th>Owner</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for d in decisions %}
+          <tr>
+            <td><span class="badge b-{{ d.priority }}">{{ d.priority }}</span></td>
+            <td><code>{{ d.rule_code }}</code></td>
+            <td>
+              <div style="font-weight:700;color:#f8fafc;">{{ d.title }}</div>
+              <div style="font-size:12px;color:#94a3b8;margin-top:2px;">{{ d.reason }}</div>
+              <div style="font-size:11px;color:#38bdf8;margin-top:2px;">→ {{ d.proposed_action }}</div>
+            </td>
+            <td><b>{{ d.sku or d.campaign_id or '—' }}</b><div style="font-size:11px;color:#94a3b8;">{{ d.platform }}</div></td>
+            <td>{{ d.confidence }}</td>
+            <td><span class="badge" style="background:#1e293b;color:#e2e8f0;">{{ d.status }}</span></td>
+            <td>{{ d.owner }}</td>
+            <td style="white-space:nowrap;">
+              <button type="button" class="btn btn-blue" style="padding:5px 10px;font-size:12px;" onclick="openDetail('{{ d.decision_id }}')">Inspect</button>
+              {% if d.rule_code in ('D1','D3') %}
+              <a href="/simulator?decision_id={{ d.decision_id }}&sku={{ d.sku }}" class="btn btn-slate" style="padding:5px 8px;font-size:12px;text-decoration:none;">Simulate</a>
+              {% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="8" style="text-align:center;padding:30px;color:#64748b;">No decisions found for current filter. {% if actor.role == 'Admin' %}Click <b>▶ Run Analysis (D1–D6)</b> to evaluate latest data.{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Detail Drawer -->
+  <div id="detailDrawer" class="drawer">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+      <h3 id="dTitle" style="margin:0;font-size:16px;">Decision Detail</h3>
+      <button type="button" class="btn btn-slate" onclick="closeDrawer()">✕</button>
+    </div>
+    <div id="dBody"></div>
+  </div>
+
+  <script>
+    let drawerOpen = false;
+    {% if actor.role == 'Admin' %}
+    async function runAnalysis() {
+      const btn = document.getElementById('runBtn');
+      btn.disabled = true; btn.textContent = '⏳ Running...';
+      try {
+        const asOf = document.getElementById('asOfDate').value;
+        const res = await fetch('/api/decisions/run', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ as_of_date: asOf, window_days: 30 })
+        });
+        const data = await res.json();
+        if (data.status === 'SUCCESS') { window.location.reload(); }
+        else { alert(data.message || data.error || 'Failed'); }
+      } finally { btn.disabled = false; btn.textContent = '▶ Run Analysis (D1–D6)'; }
+    }
+    {% endif %}
+
+    async function openDetail(id) {
+      drawerOpen = true;
+      const drawer = document.getElementById('detailDrawer');
+      drawer.style.display = 'block';
+      document.getElementById('dBody').innerHTML = '<p style="color:#94a3b8;">Loading evidence...</p>';
+      const [r1, r2] = await Promise.all([fetch('/api/decisions/' + id), fetch('/api/decisions/' + id + '/history')]);
+      const d1 = await r1.json(); const d2 = await r2.json();
+      const d = d1.decision;
+      document.getElementById('dTitle').textContent = d.decision_id + ' (' + d.rule_code + ' v' + d.version + ')';
+      document.getElementById('dBody').innerHTML = `
+        <p><b>${d.title}</b></p>
+        <p style="font-size:13px;color:#cbd5e1;">${d.reason}</p>
+        <p style="font-size:12px;color:#38bdf8;">Proposed: ${d.proposed_action}</p>
+        <p style="font-size:12px;color:#94a3b8;">Window: ${d.window_start} → ${d.window_end} | Freshness: ${d.freshness_ts}</p>
+        <h4 style="margin:12px 0 6px;">Calculation & Evidence</h4>
+        <pre>${JSON.stringify(d.calculation, null, 2)}</pre>
+        {% if actor.role == 'Admin' %}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:14px 0;">
+          <input id="revReason" placeholder="Reason / Note..." style="flex:1;padding:7px;border-radius:6px;border:1px solid #334155;background:#111827;color:#fff;">
+          <input id="revOwner" value="${d.owner || ''}" placeholder="Owner" style="width:120px;padding:7px;border-radius:6px;border:1px solid #334155;background:#111827;color:#fff;">
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary" onclick="reviewDec('${d.decision_id}','approve',${d.version})">Approve</button>
+          <button class="btn btn-red" onclick="reviewDec('${d.decision_id}','reject',${d.version})">Reject</button>
+          <button class="btn btn-slate" onclick="reviewDec('${d.decision_id}','assign',${d.version})">Assign</button>
+          <button class="btn btn-blue" onclick="reviewDec('${d.decision_id}','complete',${d.version})">Complete</button>
+        </div>
+        {% endif %}
+        <h4 style="margin:16px 0 6px;">Audit Timeline</h4>
+        <pre>${JSON.stringify(d2.history || [], null, 2)}</pre>
+      `;
+    }
+
+    function closeDrawer() { drawerOpen = false; document.getElementById('detailDrawer').style.display = 'none'; }
+
+    {% if actor.role == 'Admin' %}
+    async function reviewDec(id, action, version) {
+      const reason = document.getElementById('revReason')?.value || '';
+      const owner = document.getElementById('revOwner')?.value || '';
+      const res = await fetch('/api/decisions/' + id + '/review', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ action, version, reason, owner })
+      });
+      const data = await res.json();
+      if (data.status === 'SUCCESS') { window.location.reload(); }
+      else { alert(data.message || data.error || 'Action failed'); }
+    }
+    {% endif %}
+
+    // T7: Lightweight incremental polling without disrupting open inputs
+    setInterval(async () => {
+      if (drawerOpen || document.activeElement?.tagName === 'INPUT') return;
+      try {
+        const r = await fetch('/api/data-health');
+        if (r.ok) {
+          const j = await r.json();
+          const el = document.getElementById('liveUpdatedPill');
+          if (el && j.checked_at) el.textContent = 'Live synced: ' + j.checked_at;
+        }
+      } catch (e) {}
+    }, 30000);
+  </script>
+</body>
+</html>

@@ -10,6 +10,10 @@ Provides:
 
 import re
 import sqlite3
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent / "spice-nest-hub"))
+from hub_config import DB_PATH
 from typing import Dict, List, Any, Optional
 from datetime import datetime, timedelta
 
@@ -201,7 +205,7 @@ def analyze_competitor_buybox(product: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def get_product_timeline_history(product_id: str, db_path: str = "spicenest.db") -> Dict[str, Any]:
+def get_product_timeline_history(product_id: str, db_path: str = DB_PATH) -> Dict[str, Any]:
     """
     Generates a 30-day chronological timeline of price and ratings for a given product.
     Uses recorded snapshots and synthesizes historical trend points.
@@ -369,7 +373,7 @@ def enrich_catalog_with_intelligence(products: List[Dict[str, Any]], db_path: Op
     }
 
 
-def get_meesho_store_alerts(db_path: str = "spicenest.db") -> Dict[str, Any]:
+def get_meesho_store_alerts(db_path: str = DB_PATH) -> Dict[str, Any]:
     """
     Computes real-time alerts for Meesho Catalog & Storefront:
     1. Price Drop Alerts: Any product whose current price dropped or has a recorded price reduction.
@@ -514,7 +518,7 @@ def get_meesho_store_alerts(db_path: str = "spicenest.db") -> Dict[str, Any]:
         }
 
 
-def verify_and_sync_all_meesho_prices(db_path: str = "spicenest.db") -> Dict[str, Any]:
+def verify_and_sync_all_meesho_prices(db_path: str = DB_PATH) -> Dict[str, Any]:
     """
     Runs a strict verification of all 51 products in the Meesho catalog:
     - Ensures accurate selling prices (discounts and coupons never confused as prices).

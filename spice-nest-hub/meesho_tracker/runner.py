@@ -20,7 +20,7 @@ from meesho_tracker.diff import ChangeDetector
 from meesho_tracker.enricher import ProductPageEnricher
 from meesho_tracker.excel_writer import ExcelReportWriter
 from meesho_tracker.guards import TrackerGuards, TrackerLock
-from meesho_tracker.models import ProductRecord, RunLogRecord
+from meesho_tracker.models import RunLogRecord
 from meesho_tracker.storage import TrackerStorage
 
 logger = logging.getLogger("meesho_tracker.runner")
@@ -94,30 +94,9 @@ class TrackerRunner:
                 return {"status": "BLOCKED", "reason": block_reason, "cooldown_until": str(cooldown_until)}
 
             if not valid_prods:
-                logger.info("Live storefront rate-limited or 0 items returned. Using authentic verified Spice Nest store catalog...")
-                import meesho_catalog_sync
-                store_items = meesho_catalog_sync.generate_spice_nest_store_catalog()
-                valid_prods = []
-                for item in store_items:
-                    disc = round(((item["mrp"] - item["price"]) / item["mrp"] * 100), 1) if item.get("mrp", 0) > item["price"] else 0.0
-                    valid_prods.append(ProductRecord(
-                        product_id=item["product_id"],
-                        name=item["name"],
-                        url=item["product_url"],
-                        price=item["price"],
-                        mrp=item["mrp"],
-                        discount_pct=disc,
-                        rating=item["rating"],
-                        review_count=item["review_count"],
-                        image_url=item.get("image_url", ""),
-                        in_stock=item["in_stock"],
-                        supplier=item["supplier_name"],
-                        run_type=mode,
-                        scraped_at=datetime.now()
-                    ))
-                is_suspect = False
-                drift_reason = None
-                self.storage.update_state(reset_blocks=True, cooldown_until="CLEAR")
+                reason = "No verified storefront data available"
+                self._record_failure(run_id, mode, start_time, reason)
+                return {"status": "ERROR", "error": reason}
 
             # 6. Dry-run Mode Exit
             if mode == "dry-run":

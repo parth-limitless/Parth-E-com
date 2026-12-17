@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JioMart Catalog | Spice Nest Hub</title>
+  <link rel="stylesheet" href="/static/css/spicenest-pro.css">
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
+  <style>
+    body { margin: 0; }
+    .jio-main { max-width: 1600px; margin: auto; padding: 16px clamp(12px, 3vw, 40px) 32px; }
+    .jio-header, .jio-tools, .jio-summary { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    .jio-header { justify-content: space-between; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 30px; }
+    .jio-summary { color: #adc0d9; margin-top: 5px; }
+    .jio-upload, .jio-map button { background: #176383; border: 1px solid #3283a2; color: white; padding: 9px 12px; text-decoration: none; border-radius: 8px; cursor: pointer; }
+    .jio-tools { margin-bottom: 12px; }
+    .jio-tools input { flex: 1 1 210px; }
+    .jio-tools :is(input,select), .jio-map input { min-width: 0; padding: 9px; }
+    .jio-table { overflow: auto; border: 1px solid #314158; border-radius: 14px; }
+    .jio-table table { table-layout: fixed; }
+    .jio-table th:first-child { width: 33%; }
+    .jio-table td { overflow-wrap: anywhere; }
+    .jio-product { display: flex; align-items: center; gap: 10px; }
+    .jio-product img { width: 48px; height: 48px; object-fit: contain; background: white; border-radius: 8px; }
+    .jio-meta { color: #a7b7cd; }
+    .jio-price { font-size: 19px; font-weight: 700; color: #e6f6ff; }
+    .jio-map { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+    .jio-map input { flex: 1; max-width: 100%; }
+    .jio-empty { padding: 24px; color: #a7b7cd; }
+    summary { cursor: pointer; }
+    @media (max-width: 680px) {
+      .jio-table table { min-width: 640px; }
+    }
+  </style>
+</head>
+<body>
+  {% include "_compare_nav.html" %}
+  <main class="jio-main">
+    <header class="jio-header">
+      <div>
+        <h1>JioMart Catalog</h1>
+        <div class="jio-summary">{{ products|length }} products</div>
+      </div>
+      {% if is_admin %}
+      <a class="jio-upload" href="/admin-uploads#jiomart-upload">Upload JioMart JSON</a>
+      {% endif %}
+    </header>
+    {% if products %}
+    <div class="jio-tools">
+      <input id="jiomartSearch" type="search" placeholder="Search name, product ID or Clean SKU" aria-label="Search JioMart">
+      <select id="jiomartStock" aria-label="Filter stock">
+        <option value="">All stock statuses</option>
+        <option value="1">In stock</option>
+        <option value="0">Out of stock</option>
+        <option value="unknown">Stock unavailable</option>
+      </select>
+      <output id="jiomartCount" aria-live="polite"></output>
+    </div>
+    <div class="jio-table" tabindex="0" aria-label="JioMart listings">
+      <table>
+        <thead><tr><th scope="col">Product</th><th scope="col">Price / MRP</th><th scope="col">Stock</th><th scope="col">Clean SKU</th><th scope="col">Price history</th></tr></thead>
+        <tbody>
+          {% for p in products %}
+          <tr data-jio-row data-search="{{ (p.name ~ ' ' ~ p.product_id ~ ' ' ~ (p.clean_sku or ''))|lower }}" data-stock="{{ p.in_stock if p.in_stock is not none else 'unknown' }}">
+            <td>
+              <div class="jio-product">
+                {% if p.image_url %}<img src="{{ p.image_url }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}
+                <div><strong>{{ p.name }}</strong><div class="jio-meta">{{ p.product_id }}</div></div>
+              </div>
+              {% if p.rating is not none %}<span class="jio-meta">Rating {{ p.rating }}/5</span>{% endif %}
+              {% if p.review_count is not none %}<span class="jio-meta"> · {{ p.review_count }} reviews</span>{% endif %}
+              {% if p.product_url %}<div><a href="{{ p.product_url }}" target="_blank" rel="noopener">Open ↗</a></div>{% endif %}
+            </td>
+            <td><div class="jio-price">{{ p.price|inr }}</div><div class="jio-meta">MRP {{ p.mrp|inr }}</div></td>
+            <td>{{ '—' if p.in_stock is none else ('In stock' if p.in_stock else 'Out of stock') }}</td>
+            <td>
+              {{ p.clean_sku or 'Unmapped' }}
+              {% if is_admin %}
+              <form class="jio-map" method="post" action="/api/jiomart/sku-map/resolve">
+                <input type="hidden" name="product_id" value="{{ p.product_id }}">
+                <input type="text" name="clean_sku" value="{{ p.clean_sku or '' }}" required maxlength="300" aria-label="Clean SKU for {{ p.name }}" placeholder="Enter Clean SKU">
+                <button type="submit">Save</button>
+              </form>
+              {% endif %}
+            </td>
+            <td>
+              {% if p.history %}
+              <details><summary>Price History</summary>
+                {% for date, price in p.history %}<div>{{ date }} UTC · {{ price|inr }}</div>{% endfor %}
+              </details>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p id="jiomartNoMatches" class="jio-empty" hidden>No matching products.</p>
+    </div>
+    <script>
+      const search = document.getElementById('jiomartSearch');
+      const stock = document.getElementById('jiomartStock');
+      const productRows = [...document.querySelectorAll('[data-jio-row]')];
+      function filterJiomart() {
+        let shown = 0;
+        for (const row of productRows) {
+          row.hidden = !row.dataset.search.includes(search.value.trim().toLowerCase()) ||
+            (stock.value !== '' && row.dataset.stock !== stock.value);
+          if (!row.hidden) shown++;
+        }
+        document.getElementById('jiomartCount').textContent = shown + ' of ' + productRows.length + ' products';
+        document.getElementById('jiomartNoMatches').hidden = shown > 0;
+      }
+      search.addEventListener('input', filterJiomart);
+      stock.addEventListener('change', filterJiomart);
+      filterJiomart();
+    </script>
+    {% else %}
+    <p class="jio-empty">No verified JioMart products yet.{% if is_admin %} Upload a catalog JSON to get started.{% endif %}</p>
+    {% endif %}
+  </main>
+</body>
+</html>

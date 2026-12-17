@@ -17,7 +17,7 @@ from typing import Dict, Any, List, Optional
 if sys.stdout.encoding != 'utf-8':
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spicenest.db")
+from hub_config import DB_PATH
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "telegram_config.json")
 
 

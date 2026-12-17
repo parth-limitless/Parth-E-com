@@ -1,0 +1,107 @@
+{
+  "name": "Spice Nest 24x7 Telegram Price Assistant Bot",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "1",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        250,
+        300
+      ],
+      "webhookId": "spicenest-telegram-webhook"
+    },
+    {
+      "parameters": {
+        "url": "https://raw.githubusercontent.com/parth-limitless/Parth-E-com/main/flipkart_catalog.json",
+        "options": {}
+      },
+      "id": "2",
+      "name": "Fetch Flipkart Catalog",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        470,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const triggerData = $('Telegram Trigger').first().json;\nconst tgMsg = triggerData.message || triggerData;\nconst userText = (tgMsg.text || '').trim();\nlet lower = userText.toLowerCase();\nconst chatId = tgMsg.chat ? tgMsg.chat.id : (tgMsg.from ? tgMsg.from.id : null);\n\n// 1. Robust Catalog Parser (handles text/plain, raw array, or n8n items)\nlet catalog = [];\nconst firstItem = $input.first().json;\nif (firstItem && typeof firstItem.data === 'string') {\n  try {\n    catalog = JSON.parse(firstItem.data);\n  } catch (e) {\n    catalog = [];\n  }\n} else if (Array.isArray(firstItem)) {\n  catalog = firstItem;\n} else if (firstItem && Array.isArray(firstItem.data)) {\n  catalog = firstItem.data;\n} else {\n  catalog = $input.all().map(it => it.json);\n}\n\n// 2. Hindi & Spelling Normalization\nlower = lower\n  .replace(/\\b(chili|chilly|chillies|mirch|mirchi)\\b/g, 'chilli')\n  .replace(/\\b(lasan|lehsun|lahsun)\\b/g, 'garlic')\n  .replace(/\\b(adrak|aadu)\\b/g, 'ginger')\n  .replace(/\\b(achar|achaar)\\b/g, 'pickle')\n  .replace(/\\b(tel)\\b/g, 'oil');\n\nconst greetings = ['hi', 'hy', 'hii', 'hello', 'helo', 'hey', 'start', '/start', '/help', 'help', 'namaste', 'kem cho'];\n\nlet reply = '';\n\nif (greetings.includes(lower)) {\n  reply = `👋 <b>Namaste!</b>\\n\\nMain <b>Spice Nest 24×7 Telegram Assistant</b> hoon.\\n\\nAap mujhse kisi bhi product ka rate, stock status pooch sakte hain!\\n\\n📌 <b>Pooch kar dekhein:</b>\\n• <i>Flipkart me garlic pickle ki price kitni he?</i>\\n• <i>2x chilli oil price</i>\\n• <i>Konsa product out of stock he?</i>`;\n} else if (lower.includes('out of stock') || lower.includes('stock')) {\n  const oos = catalog.filter(p => p.in_stock === 0 || p.in_stock === false);\n  if (oos.length === 0) {\n    reply = '✅ <b>Good News!</b> Flipkart par abhi koi bhi Spice Nest product Out of Stock nahi hai. Sabhi active hain!';\n  } else {\n    reply = `⚠️ <b>Flipkart Out of Stock Products (${oos.length}):</b>\\n\\n`;\n    oos.slice(0, 10).forEach((item, idx) => {\n      reply += `${idx + 1}. <b>${item.name}</b>\\n• PID: <code>${item.product_id}</code>\\n\\n`;\n    });\n  }\n} else {\n  const cleanQuery = lower.replace(/\\b(flipkart|amazon|meesho|price|rate|kitni|kitna|he|hai|batao|kya|in|me|par|ka|ki|ke|ko|product|products|bhai|sir)\\b/gi, '').trim();\n  const keywords = cleanQuery.split(/\\s+/).filter(w => w.length >= 2);\n\n  if (keywords.length === 0) {\n    reply = `👋 <b>Namaste!</b> Kripya kisi Spice Nest product ka naam likhein.\\n\\n📌 <b>Udaaharan:</b>\\n• <i>Garlic Pickle</i>\\n• <i>Chilli Oil</i>\\n• <i>Gochujang</i>\\n• <i>Ginger Garlic Paste</i>`;\n  } else {\n    const scored = catalog.map(p => {\n      const pName = (p.name || '').toLowerCase();\n      let score = 0;\n      keywords.forEach(kw => {\n        if (pName.includes(kw)) score += 1;\n      });\n      return { product: p, score: score };\n    }).filter(s => s.score > 0);\n\n    scored.sort((a, b) => b.score - a.score);\n\n    if (scored.length === 0) {\n      reply = `🔍 <b>'${userText}'</b> ke liye koi Spice Nest product nahi mila.\\n\\nKripya thoda alag naam likhein (jaise: <i>Garlic, Chilli Oil, Gochujang, Jam</i>).`;\n    } else {\n      const topMatches = scored.slice(0, 5).map(s => s.product);\n      reply = `🌶️ <b>Spice Nest Product Search Results (${scored.length} found):</b>\\n━━━━━━━━━━━━━━━━━━━━━━\\n\\n`;\n      topMatches.forEach(it => {\n        const stock = (it.in_stock === 1 || it.in_stock === true || it.in_stock === undefined) ? '🟢 In Stock' : '⚠️ Out of Stock';\n        const mrpStr = (it.mrp && it.mrp > it.price) ? ` <s>₹${it.mrp}</s>` : '';\n        reply += `📦 <b>${it.name}</b>\\n`;\n        reply += `• 🛒 <b>Flipkart:</b> ₹${it.price}${mrpStr} (${stock})\\n`;\n        if (it.rating) reply += `• ⭐ <b>Rating:</b> ★ ${it.rating}\\n`;\n        if (it.product_url) reply += `• 🔗 <a href='${it.product_url}'>Flipkart Product Link</a>\\n\\n`;\n      });\n      reply += '━━━━━━━━━━━━━━━━━━━━━━\\n💡 <i>Live GitHub Catalog se synced.</i>';\n    }\n  }\n}\n\nreturn [{ json: { chat_id: chatId, reply_text: reply } }];"
+      },
+      "id": "3",
+      "name": "Search Catalog & Format Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        690,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.telegram.org/bot9012485147:AAFDRW0ToDqXa1sgl7hX-M4HnPxWEL-pU8M/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chat_id, text: $json.reply_text, parse_mode: 'HTML' }) }}",
+        "options": {}
+      },
+      "id": "4",
+      "name": "Send Telegram Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        910,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Flipkart Catalog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Flipkart Catalog": {
+      "main": [
+        [
+          {
+            "node": "Search Catalog & Format Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Catalog & Format Reply": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

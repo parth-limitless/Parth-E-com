@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>What-If Pricing Simulator — Spice Nest Hub 2.0</title>
+  <style>
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#0b1120; color:#e2e8f0; }
+    header { background:#0f172a; border-bottom:1px solid #1f2937; padding:14px 24px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }
+    nav a { color:#cbd5e1; text-decoration:none; margin-right:14px; font-size:13px; font-weight:600; }
+    nav a.active, nav a:hover { color:#38bdf8; }
+    .wrap { max-width:1100px; margin:22px auto; padding:0 18px; display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+    @media(max-width:820px){ .wrap { grid-template-columns:1fr; } }
+    .card { background:#111827; border:1px solid #1f2937; border-radius:14px; padding:20px; }
+    label { display:block; font-size:12px; color:#94a3b8; margin-bottom:4px; font-weight:600; }
+    input { width:100%; box-sizing:border-box; padding:9px 11px; border-radius:8px; border:1px solid #334155; background:#0f172a; color:#f8fafc; margin-bottom:12px; font-size:14px; }
+    button { width:100%; padding:11px; border:none; border-radius:8px; background:#10b981; color:#fff; font-weight:700; font-size:14px; cursor:pointer; }
+    .kpi { display:flex; justify-content:space-between; padding:10px 0; border-bottom:1px solid #1f2937; font-size:14px; }
+    .note { margin-top:12px; padding:12px; border-radius:8px; background:#0f172a; border:1px solid #334155; font-size:13px; color:#38bdf8; }
+  </style>
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
+</head>
+<body>
+  {% include "_compare_nav.html" %}
+  <header>
+    <strong style="font-size:16px;color:#f8fafc;">🧮 What-If Pricing Simulator (B1)</strong>
+    <nav>
+      <a href="/decisions">Decisions</a>
+      <a href="/simulator" class="active">Simulator</a>
+      <a href="/analytics">Analytics</a>
+      <a href="/reports/ceo">CEO Report</a>
+    </nav>
+  </header>
+
+  <div class="wrap">
+    <div class="card">
+      <h3 style="margin-top:0;">Scenario Inputs (No Live Writes)</h3>
+      <input type="hidden" id="decisionId" value="{{ decision_id }}">
+      <label>SKU</label><input id="sku" value="{{ sku }}" placeholder="e.g. Garlic Pickle - 200g">
+      <label>Current Price (₹)</label><input id="currentPrice" type="number" step="0.01" value="199">
+      <label>Proposed Price (₹)</label><input id="proposedPrice" type="number" step="0.01" value="179">
+      <label>Current Volume (Units)</label><input id="currentVolume" type="number" value="100">
+      <label>Fixed Variable Cost / Unit (₹)</label><input id="variableCost" type="number" step="0.01" value="129">
+      <label>Marketplace Fee (% of Price)</label><input id="feePct" type="number" step="0.1" value="0">
+      <label>Expected Return Cost / Unit (₹)</label><input id="returnCost" type="number" step="0.01" value="0">
+      <label>Ad Cost / Unit (₹)</label><input id="adCost" type="number" step="0.01" value="0">
+      <label>Available Inventory (Optional Units)</label><input id="inventory" type="number" placeholder="e.g. 200">
+      <button type="button" onclick="runSim()">Run What-If Simulation</button>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0;">Simulation Output</h3>
+      <div id="simOut" style="color:#94a3b8;font-size:13px;">Enter inputs and click <b>Run What-If Simulation</b>.</div>
+    </div>
+  </div>
+
+  <script>
+    async function runSim() {
+      const invVal = document.getElementById('inventory').value;
+      const payload = {
+        decision_id: document.getElementById('decisionId').value,
+        sku: document.getElementById('sku').value,
+        current_price: parseFloat(document.getElementById('currentPrice').value),
+        proposed_price: parseFloat(document.getElementById('proposedPrice').value),
+        current_volume: parseInt(document.getElementById('currentVolume').value, 10),
+        variable_cost: parseFloat(document.getElementById('variableCost').value),
+        fee_pct: parseFloat(document.getElementById('feePct').value || 0),
+        expected_return_cost: parseFloat(document.getElementById('returnCost').value || 0),
+        ad_cost_per_unit: parseFloat(document.getElementById('adCost').value || 0),
+        available_inventory: invVal ? parseInt(invVal, 10) : null
+      };
+      const res = await fetch('/api/simulations', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (data.status !== 'SUCCESS') {
+        document.getElementById('simOut').innerHTML = `<div style="color:#f87171;">${data.message || data.error}</div>`;
+        return;
+      }
+      const s = data.simulation;
+      document.getElementById('simOut').innerHTML = `
+        <div class="kpi"><span>Current Unit Contribution</span><b>₹${s.current_unit_contribution} (${s.current_margin_pct}%)</b></div>
+        <div class="kpi"><span>Current Total Contribution</span><b>₹${s.current_total_contribution}</b></div>
+        <div class="kpi"><span>Proposed Unit Contribution</span><b style="color:${s.proposed_unit_contribution > 0 ? '#34d399' : '#f87171'};">₹${s.proposed_unit_contribution} (${s.proposed_margin_pct}%)</b></div>
+        <div class="kpi"><span>Required Total Units</span><b>${s.required_units ?? 'Unreachable'}</b></div>
+        <div class="kpi"><span>Additional Units Needed</span><b>${s.additional_units ?? '—'}</b></div>
+        <div class="kpi"><span>Required Volume Uplift</span><b>${s.required_uplift_pct !== null ? s.required_uplift_pct + '%' : 'Unreachable'}</b></div>
+        <div class="kpi"><span>Stock Feasible?</span><b>${s.stock_feasible === null ? 'Not provided' : (s.stock_feasible ? '✅ Yes' : '❌ Insufficient Stock')}</b></div>
+        <div class="note">${s.explanation}</div>
+      `;
+    }
+  </script>
+</body>
+</html>

@@ -156,34 +156,12 @@
     } catch (_) { break; }
   }
 
-  const streamOneItem = async (item, done, total, errorMsg = "") => {
-    for (const hub of ["https://parth-e-com.onrender.com", "http://localhost:5000"]) {
-      try {
-        if (item) {
-          await fetch(`${hub}/api/flipkart/upload-json`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify([item]),
-          });
-        }
-        await fetch(`${hub}/api/bot/progress`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            platform: "flipkart",
-            done,
-            total,
-            current_sku: item ? `${item.product_id} - ${item.name.slice(0, 60)}` : "Completed",
-            status: errorMsg ? "ERROR" : (done >= total ? "DONE" : "RUNNING"),
-            error: errorMsg,
-          }),
-        });
-        break;
-      } catch (_) {}
-    }
+  const fetchWithTimeout = (url, opts = {}, ms = 12000) => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), ms);
+    return fetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(t));
   };
 
-  console.log(`🔍 Step 2: Human-like live streaming scan of ${queuedUrls.size} base products...`);
   const visited = new Set();
   const queue = Array.from(queuedUrls.entries());
   while (queue.length > 0) {
@@ -191,12 +169,11 @@
     if (visited.has(pid)) continue;
     visited.add(pid);
     try {
-      const resp = await fetch(url, { credentials: "include" });
+      const resp = await fetchWithTimeout(url, { credentials: "include" }, 12000);
       if (resp.ok) {
         const { item, siblingLinks } = parsePdpHtml(await resp.text(), url, pid);
         if (item) {
           items.set(item.product_id, item);
-          await streamOneItem(item, visited.size, queuedUrls.size);
         }
         for (const s of siblingLinks) {
           if (!visited.has(s.pid) && !queuedUrls.has(s.pid)) {
@@ -206,7 +183,7 @@
         }
       }
     } catch (e) {
-      await streamOneItem(null, visited.size, queuedUrls.size, String(e));
+      console.warn("Product skipped", pid, String(e));
     }
     if (visited.size % 10 === 0 || queue.length === 0) {
       console.log(`⏳ Live stream: ${visited.size}/${queuedUrls.size} | Total SKUs: ${items.size}`);
@@ -224,17 +201,5 @@
   link.click();
   document.body.removeChild(link);
 
-  let syncedUrl = "";
-  for (const hub of ["https://parth-e-com.onrender.com", "http://localhost:5000"]) {
-    try {
-      const res = await fetch(`${hub}/api/flipkart/upload-json`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(allItems),
-      });
-      if (res.ok) { syncedUrl = hub; break; }
-    } catch (_) {}
-  }
-
-  alert(`✅ DONE!\n• Total ${allItems.length} exact SKUs (Pack-of + Gram variants) captured!\n• Downloaded: ${fileName}\n${syncedUrl ? `• Synced to ${syncedUrl}` : "• Hub par Upload JSON se file upload kar dein"}`);
+  console.log("Downloaded JSON. For manual imports, select this file in Hub > Admin Uploads.");
 })();

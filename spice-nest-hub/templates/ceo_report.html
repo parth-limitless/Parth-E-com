@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Daily CEO Report — Spice Nest Hub 2.0</title>
+  <style>
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#0b1120; color:#e2e8f0; }
+    header { background:#0f172a; border-bottom:1px solid #1f2937; padding:14px 24px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }
+    nav a { color:#cbd5e1; text-decoration:none; margin-right:14px; font-size:13px; font-weight:600; }
+    nav a.active, nav a:hover { color:#38bdf8; }
+    .wrap { max-width:1100px; margin:22px auto; padding:0 18px; }
+    .card { background:#111827; border:1px solid #1f2937; border-radius:12px; padding:18px; margin-bottom:16px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin:14px 0; }
+    .kpi { background:#0f172a; border:1px solid #1f2937; border-radius:10px; padding:12px; }
+    .kpi .l { font-size:11px; color:#94a3b8; text-transform:uppercase; }
+    .kpi .v { font-size:20px; font-weight:800; margin-top:4px; }
+    .btn { border:none; border-radius:8px; padding:8px 14px; font-weight:700; font-size:12px; cursor:pointer; text-decoration:none; display:inline-block; }
+  </style>
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
+</head>
+<body>
+  {% include "_compare_nav.html" %}
+  <header>
+    <strong style="font-size:16px;color:#f8fafc;">📋 Daily CEO Report (B10 / T9)</strong>
+    <nav>
+      <a href="/decisions">Decisions</a>
+      <a href="/simulator">Simulator</a>
+      <a href="/analytics">Analytics</a>
+      <a href="/reports/ceo" class="active">CEO Report</a>
+    </nav>
+  </header>
+
+  <div class="wrap">
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div>
+          <h2 style="margin:0;font-size:18px;">Business Date: {{ report.business_date }} (IST)</h2>
+          <div style="font-size:12px;color:#94a3b8;margin-top:4px;">Generated: {{ report.generated_at }}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a href="/reports/ceo?date={{ report.business_date }}&lang=en" class="btn" style="background:#1e293b;color:#e2e8f0;">English</a>
+          <a href="/reports/ceo?date={{ report.business_date }}&lang=hinglish" class="btn" style="background:#1e293b;color:#e2e8f0;">Hinglish</a>
+          {% if actor.role == 'Admin' %}
+          <a href="/api/reports/ceo?date={{ report.business_date }}&format=xlsx" class="btn" style="background:#10b981;color:#fff;">⬇️ Excel (.xlsx)</a>
+          <a href="/api/reports/ceo?date={{ report.business_date }}&format=pdf" class="btn" style="background:#3b82f6;color:#fff;">⬇️ PDF</a>
+          <button type="button" onclick="dryRunTelegram()" class="btn" style="background:#f59e0b;color:#0f172a;">🧪 Dry-Run Telegram</button>
+          {% endif %}
+        </div>
+      </div>
+
+      <p style="margin:14px 0 0;padding:12px;background:#0f172a;border-radius:8px;color:#38bdf8;font-size:14px;">{{ report.headline }}</p>
+
+      <div class="grid">
+        <div class="kpi"><div class="l">Orders</div><div class="v">{{ report.metrics.orders }}</div></div>
+        <div class="kpi"><div class="l">Units</div><div class="v">{{ report.metrics.units }}</div></div>
+        <div class="kpi"><div class="l">Revenue</div><div class="v" style="color:#34d399;">₹{{ "%.2f"|format(report.metrics.revenue_inr) }}</div></div>
+        <div class="kpi"><div class="l">Contribution</div><div class="v" style="color:#38bdf8;">₹{{ "%.2f"|format(report.metrics.contribution_inr) }}</div></div>
+        <div class="kpi"><div class="l">Ad Spend</div><div class="v">₹{{ "%.2f"|format(report.metrics.ad_spend_inr) }}</div></div>
+        <div class="kpi"><div class="l">Pending Approvals</div><div class="v" style="color:#fbbf24;">{{ report.metrics.pending_approvals }}</div></div>
+      </div>
+
+      <div style="font-size:12px;color:#94a3b8;">
+        <b>Missing Sources:</b> {{ report.missing_sources|join(', ') if report.missing_sources else 'None' }}<br>
+        <b>Assumptions:</b> {{ report.assumptions }}
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0;">Top Pending Actions</h3>
+      {% for a in report.top_actions %}
+      <div style="padding:10px;background:#0f172a;border-radius:8px;margin-bottom:8px;font-size:13px;">
+        <b>[{{ a.priority }}] {{ a.rule_code }}</b> — {{ a.title }}
+        <div style="font-size:12px;color:#94a3b8;margin-top:2px;">→ {{ a.proposed_action }}</div>
+      </div>
+      {% else %}
+      <p style="color:#64748b;font-size:13px;">No pending actions.</p>
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if actor.role == 'Admin' %}
+  <script>
+    async function dryRunTelegram() {
+      const res = await fetch('/api/reports/ceo/deliver', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ recipient: 'owner_allowlisted', channel: 'telegram', business_date: '{{ report.business_date }}', lang: '{{ report.language }}', dry_run: true })
+      });
+      const data = await res.json();
+      alert('Dry-Run Result: ' + (data.delivery?.status || data.message));
+    }
+  </script>
+  {% endif %}
+</body>
+</html>

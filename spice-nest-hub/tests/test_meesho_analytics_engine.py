@@ -77,16 +77,20 @@ def test_analyze_competitor_buybox_risk():
     assert "Overpriced" in res["label"]
 
 
-def test_get_product_timeline_history():
-    res = meesho_analytics_engine.get_product_timeline_history("86cube", "spicenest.db")
-    if "error" not in res:
-        assert res["product_id"] == "86cube"
-        assert len(res["labels"]) == 10
-        assert len(res["prices"]) == 10
-        assert len(res["ratings"]) == 10
-        assert "velocity" in res
-        assert "seo" in res
-        assert "competitor" in res
+def test_get_product_timeline_history(tmp_path):
+    import sqlite3
+    db = str(tmp_path / "observations.db")
+    with sqlite3.connect(db) as conn:
+        conn.executescript("""
+            CREATE TABLE meesho_public_catalog(product_id, name, price, rating, review_count);
+            INSERT INTO meesho_public_catalog VALUES ('p', 'Garlic Pickle', 42, 4, 1);
+            CREATE TABLE meesho_snapshots(id, product_id, scraped_at, price, mrp, rating, review_count);
+            INSERT INTO meesho_snapshots VALUES (2,'p','2026-12-05',42,NULL,4,1),(1,'p','2026-12-01',38,NULL,NULL,NULL);
+        """)
+    res = meesho_analytics_engine.get_product_timeline_history("p", db)
+    assert res["labels"] == ["2026-12-01", "2026-12-05"]
+    assert res["prices"] == [38, 42]
+    assert res["ratings"] == [None, 4]
 
 
 def test_enrich_catalog_with_intelligence():

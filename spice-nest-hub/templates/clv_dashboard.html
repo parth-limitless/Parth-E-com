@@ -328,8 +328,11 @@
       border-radius: 3px;
     }
   </style>
+  <link rel="stylesheet" href="/static/css/spicenest-pro.css">
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
 </head>
 <body>
+  {% include "_compare_nav.html" %}
 
   <!-- Top Header -->
   <header>
@@ -341,23 +344,12 @@
       </div>
     </div>
     <div class="d-flex align-items-center gap-2">
-      <a href="/" class="btn-custom btn-secondary-custom">
-        🌶️ Price Hub
-      </a>
-      <a href="/flipkart-seller" class="btn-custom btn-secondary-custom">
-        🛒 Flipkart Seller P&L
-      </a>
-      <a href="/meesho-catalog" class="btn-custom btn-secondary-custom" style="background: rgba(225, 29, 72, 0.2); border-color: rgba(225, 29, 72, 0.4); color: #fda4af;">
-        🌸 Meesho Catalog
-      </a>
-      <form method="POST" action="/api/clv/seed" style="display:inline;" onsubmit="return confirm('Do you want to generate/reseed 50 realistic customer transaction histories?');">
-        <button type="submit" class="btn-custom btn-primary-custom">
-          ⚡ Seed Sample Transactions
-        </button>
-      </form>
+      {% if is_admin %}
+
       <a href="/clv/export" class="btn-custom btn-accent-custom">
         📥 Export Analysis CSV
       </a>
+      {% endif %}
     </div>
   </header>
 
@@ -482,7 +474,7 @@
             📦 Month-Wise Platform Order & Revenue Breakdown
           </h3>
           <div style="font-size: 12px; color: var(--text-muted); margin-top: 3px;">
-            Har mahine me kis platform (Meesho, Flipkart, Amazon, Blinkit, JioMart, Direct Store) se kitne orders aur revenue aayi
+            Monthly orders and revenue breakdown across Meesho, Flipkart, Amazon, Blinkit, JioMart, and Direct Store
           </div>
         </div>
         <div class="d-flex align-items-center flex-wrap gap-2">
@@ -810,7 +802,7 @@
           {% else %}
           <tr>
             <td colspan="10" class="text-center py-5 text-muted">
-              No transactions recorded yet. Click <b>"Seed Sample Transactions"</b> above to load realistic customer analysis data.
+              No verified data available. No customer transactions have been recorded.
             </td>
           </tr>
           {% endfor %}

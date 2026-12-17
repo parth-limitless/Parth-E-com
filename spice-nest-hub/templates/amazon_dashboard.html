@@ -25,20 +25,22 @@
     td { padding:12px 14px; border-bottom:1px solid #1e293b; vertical-align:middle; }
     tr:hover td { background:#162033; }
   </style>
+  <link rel="stylesheet" href="/static/css/spicenest-pro.css">
+  <link rel="stylesheet" href="/static/css/hub-nav.css">
 </head>
 <body>
+  {% include "_compare_nav.html" %}
   <header>
     <div>
       <h1 style="font-size:22px;font-weight:800;margin:0;color:#fff;">🟠 Amazon Store Catalog & Price Monitor</h1>
       <div style="font-size:13px;color:var(--muted);">Spice Nest Amazon.in Storefront — Exact Selling Price, MRP, ASIN & Stock</div>
     </div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-      <a href="/" class="btn btn-sm btn-outline-light">⬅️ Home Hub</a>
-      <a href="/flipkart-seller" class="btn btn-sm btn-outline-info">🛍️ Flipkart</a>
-      <a href="/meesho-catalog" class="btn btn-sm btn-outline-danger">🌸 Meesho</a>
+      {% if is_admin %}
       <input type="file" id="amazonJsonInput" accept=".json" style="display:none" onchange="uploadAmazonJson(this)">
+      <button class="btn btn-sm btn-success fw-bold" onclick="document.getElementById('azInvInput').click()">📤 Upload Inventory Report (.txt)</button>
       <button class="btn btn-sm btn-warning fw-bold" onclick="document.getElementById('amazonJsonInput').click()">📤 Upload Amazon JSON</button>
-      <button class="btn btn-sm btn-outline-danger" onclick="clearAmazonCatalog()">🗑️ Clear Catalog Data</button>
+      {% endif %}
     </div>
   </header>
 
@@ -60,6 +62,229 @@
       <div class="kpi-value">₹{{ "{:,.0f}".format(summary.avg_price) }}</div>
     </div>
   </div>
+
+  <!-- 📦 Amazon Seller Inventory Report (.txt/.csv) & Clean SKU -->
+  <div style="max-width:98%;margin:20px auto;padding:20px;background:#111827;border:1px solid #1f2937;border-radius:14px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+      <div>
+        <h2 style="margin:0;font-size:18px;color:#f8fafc;">📦 Amazon Seller Inventory & Clean SKU ({{ seller_listings|length if seller_listings else 0 }} SKUs)</h2>
+        <p style="margin:4px 0 0;font-size:13px;color:#cbd5e1;">Daily Amazon Seller Central Inventory Report — Seller SKU, ASIN, Clean SKU, Price, Business Price &amp; Available Quantity</p>
+      </div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+        <input type="text" id="azSellerSearch" placeholder="Search SKU, ASIN or Clean SKU..." oninput="filterAzSeller()" style="padding:8px 12px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:13px;">
+        <select id="azStockFilter" onchange="filterAzSeller()" style="padding:8px 10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:13px;">
+          <option value="all">All Stock</option>
+          <option value="in_stock">In Stock Only</option>
+          <option value="out_of_stock">Out of Stock</option>
+        </select>
+        {% if is_admin %}
+        <a href="/api/amazon/sku-map/export?format=csv" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;padding:8px 12px;border-radius:8px;font-weight:600;font-size:12px;text-decoration:none;">⬇️ CSV</a>
+        <a href="/api/amazon/sku-map/export?format=json" target="_blank" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;padding:8px 12px;border-radius:8px;font-weight:600;font-size:12px;text-decoration:none;">⬇️ JSON</a>
+        <button type="button" onclick="document.getElementById('azInvInput').click()" style="background:#10b981;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-weight:700;font-size:13px;cursor:pointer;">
+          📤 Upload Inventory Report (.txt/.csv)
+        </button>
+        <input type="file" id="azInvInput" accept=".txt,.tsv,.csv" style="display:none;" onchange="uploadAzInventory(this)">
+        {% endif %}
+      </div>
+    </div>
+
+    {% if is_admin and latest_upload_log %}
+    <div style="margin-bottom:14px;padding:10px 14px;background:#0f172a;border:1px solid #1e293b;border-radius:10px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:12px;">
+      <span style="color:#94a3b8;">📅 Last Upload ({{ latest_upload_log.created_at }}):</span>
+      <span style="color:#34d399;font-weight:700;">+{{ latest_upload_log.added_count }} New Added</span>
+      <span style="color:#f87171;font-weight:700;">-{{ latest_upload_log.missing_count }} Missing from Report</span>
+      {% if latest_upload_log.added_skus %}
+        <span style="color:#cbd5e1;">New: <code style="color:#34d399;">{{ latest_upload_log.added_skus[:5]|join(', ') }}{% if latest_upload_log.added_skus|length > 5 %} (+{{ latest_upload_log.added_skus|length - 5 }} more){% endif %}</code></span>
+      {% endif %}
+      {% if latest_upload_log.missing_skus %}
+        <span style="color:#cbd5e1;">Missing: <code style="color:#f87171;">{{ latest_upload_log.missing_skus[:5]|join(', ') }}{% if latest_upload_log.missing_skus|length > 5 %} (+{{ latest_upload_log.missing_skus|length - 5 }} more){% endif %}</code></span>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    {% if seller_listings %}
+    <div style="overflow-x:auto;max-height:75vh;overflow-y:auto;border:1px solid #1f2937;border-radius:10px;">
+      <table style="width:100%;border-collapse:collapse;font-size:13px;">
+        <thead style="position:sticky;top:0;background:#0f172a;z-index:1;">
+          <tr>
+            <th style="text-align:left;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Seller SKU</th>
+            <th style="text-align:left;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">ASIN</th>
+            <th style="text-align:left;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Clean SKU</th>
+            <th style="text-align:right;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Price</th>
+            <th style="text-align:right;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Business Price</th>
+            <th style="text-align:right;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Quantity</th>
+            <th style="text-align:center;padding:10px 12px;color:#94a3b8;border-bottom:1px solid #1f2937;">Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for s in seller_listings %}
+          <tr class="az-seller-row" data-in-stock="{{ '1' if (s.quantity or 0) > 0 else '0' }}" style="border-bottom:1px solid #1f2937;">
+            <td style="padding:10px 12px;color:#38bdf8;font-family:monospace;">{{ s.sku }}</td>
+            <td style="padding:10px 12px;color:#fbbf24;font-family:monospace;white-space:nowrap;">{{ s.asin }}</td>
+            <td style="padding:10px 12px;" class="clean-sku-cell">
+              {% if not s.clean_sku or s.sku_status == 'NEEDS_REVIEW' or s.clean_sku.startswith('UNKNOWN:') %}
+                {% if is_admin %}
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input type="text" class="inline-sku-input" placeholder="Enter Clean SKU..." style="padding:5px 8px;border-radius:6px;border:1px solid #f59e0b88;background:#0f172a;color:#f8fafc;font-size:12px;width:210px;">
+                  <button type="button" data-raw-sku="{{ s.sku }}" data-product-name="{{ s.sku }}" onclick="saveAzInlineSku(this)" style="background:#3b82f6;color:#fff;border:none;padding:5px 10px;border-radius:6px;font-weight:700;font-size:11px;cursor:pointer;">Save</button>
+                </div>
+                {% else %}
+                <span style="color:#64748b;">—</span>
+                {% endif %}
+              {% else %}
+                <span class="clean-sku-text" style="color:#e2e8f0;font-weight:600;">{{ s.clean_sku }}</span>
+                {% if s.sku_status == 'AUTO_FIXED' %}
+                  <span style="margin-left:6px;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(59,130,246,0.18);color:#60a5fa;">FIXED</span>
+                {% elif s.sku_status == 'MANUAL' %}
+                  <span style="margin-left:6px;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(168,85,247,0.18);color:#c084fc;">MANUAL</span>
+                {% endif %}
+                {% if is_admin %}
+                <button type="button" data-raw-sku="{{ s.sku }}" data-product-name="{{ s.sku }}" data-clean-sku="{{ s.clean_sku }}" onclick="editAzInlineSku(this)" title="Edit Clean SKU" style="margin-left:6px;background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:12px;padding:2px 4px;">✏️</button>
+                {% endif %}
+              {% endif %}
+            </td>
+            <td style="padding:10px 12px;text-align:right;color:#34d399;font-weight:700;white-space:nowrap;">
+              {{ s.price|inr }}
+              {% if s.price is not none and s.prev_price is not none and s.prev_price != s.price %}
+                {% set pdiff = (s.price - s.prev_price) %}
+                <span style="margin-left:4px;font-size:11px;color:{{ '#f87171' if pdiff > 0 else '#34d399' }};">({{ "%+.0f"|format(pdiff) }})</span>
+              {% endif %}
+            </td>
+            <td style="padding:10px 12px;text-align:right;color:#cbd5e1;white-space:nowrap;">{% if s.business_price is not none %}{{ s.business_price|inr }}{% else %}—{% endif %}</td>
+            <td style="padding:10px 12px;text-align:right;white-space:nowrap;">
+              <span style="padding:3px 8px;border-radius:999px;font-size:11px;font-weight:700;background:{{ 'rgba(16,185,129,0.15)' if (s.quantity or 0) > 0 else 'rgba(239,68,68,0.15)' }};color:{{ '#34d399' if (s.quantity or 0) > 0 else '#f87171' }};">{{ s.quantity if s.quantity is not none else '—' }}</span>
+            </td>
+            <td style="padding:10px 12px;text-align:center;white-space:nowrap;">
+              <a href="https://www.amazon.in/dp/{{ s.asin }}" target="_blank" style="padding:4px 8px;border-radius:6px;background:#1e293b;color:#38bdf8;border:1px solid #334155;font-size:11px;text-decoration:none;">Open ↗</a>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div style="padding:24px;text-align:center;color:#64748b;border:1px dashed #334155;border-radius:10px;">
+      No seller listings available yet.{% if is_admin %} Upload the daily report in Admin Uploads.{% endif %}
+    </div>
+    {% endif %}
+
+    {% if is_admin and needs_review_items %}
+    <div style="margin-top:20px;padding:16px;background:#0f172a;border:1px solid #f59e0b55;border-radius:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <h3 style="margin:0;font-size:15px;color:#fbbf24;">⚠️ Missing / Needs Review SKUs ({{ needs_review_items|length }})</h3>
+        <button type="button" id="saveAllAzBulkBtn" onclick="saveAllAzBulkSkus()" style="background:#10b981;color:#fff;border:none;padding:7px 14px;border-radius:8px;font-weight:700;font-size:12px;cursor:pointer;">💾 Save All Filled</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:340px;overflow-y:auto;">
+        {% for item in needs_review_items %}
+        <div class="az-bulk-row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px;background:#111827;border:1px solid #1f2937;border-radius:8px;">
+          <div style="flex:1;min-width:240px;">
+            <div style="font-size:12px;color:#38bdf8;font-family:monospace;">{{ item.sku }} <span style="color:#fbbf24;">({{ item.asin }})</span></div>
+            {% if item.sku_reason %}<div style="font-size:11px;color:#fbbf24;margin-top:2px;">{{ item.sku_reason }}</div>{% endif %}
+          </div>
+          <input type="text" class="az-bulk-input" data-raw-sku="{{ item.sku }}" data-product-name="{{ item.sku }}" placeholder="Enter Clean SKU..." style="padding:7px 10px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:13px;min-width:260px;">
+          <button type="button" onclick="saveSingleAzBulk(this)" style="background:#3b82f6;color:#fff;border:none;padding:7px 14px;border-radius:6px;font-weight:700;font-size:12px;cursor:pointer;">Save</button>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+
+  <script>
+    function filterAzSeller() {
+      const q = (document.getElementById('azSellerSearch')?.value || '').toLowerCase();
+      const sf = (document.getElementById('azStockFilter')?.value || 'all');
+      document.querySelectorAll('.az-seller-row').forEach(tr => {
+        const matchText = tr.innerText.toLowerCase().includes(q);
+        const inStock = tr.dataset.inStock === '1';
+        const matchStock = sf === 'all' || (sf === 'in_stock' && inStock) || (sf === 'out_of_stock' && !inStock);
+        tr.style.display = (matchText && matchStock) ? '' : 'none';
+      });
+    }
+    {% if is_admin %}
+    async function uploadAzInventory(input) {
+      if (!input.files || !input.files[0]) return;
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      try {
+        const res = await fetch('/api/amazon/upload-inventory-txt', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (data.status === 'SUCCESS') {
+          const s = data.sku_summary || {};
+          alert(
+            `✅ ${data.saved} Amazon SKUs saved!\n` +
+            `New Added: ${s.added_count ?? 0} | Missing: ${s.missing_count ?? 0}\n` +
+            `Already Known: ${s.already_known ?? 0} | Newly Cleaned: ${s.newly_cleaned ?? 0} | Needs Review: ${s.needs_review ?? 0}`
+          );
+          window.location.reload();
+        } else { alert('Upload Error: ' + (data.message || 'Failed')); }
+      } catch (e) { alert('Upload failed: ' + e.message); }
+      input.value = '';
+    }
+    function editAzInlineSku(btn) {
+      const cell = btn.closest('.clean-sku-cell');
+      const current = btn.dataset.cleanSku || '';
+      const rawSku = btn.dataset.rawSku || '';
+      const prevHtml = cell.innerHTML;
+      cell.innerHTML = `<div style="display:flex;gap:6px;align-items:center;"><input type="text" class="inline-sku-input" style="padding:5px 8px;border-radius:6px;border:1px solid #3b82f6;background:#0f172a;color:#f8fafc;font-size:12px;width:210px;"><button type="button" class="inline-save-btn" style="background:#3b82f6;color:#fff;border:none;padding:5px 10px;border-radius:6px;font-weight:700;font-size:11px;cursor:pointer;">Save</button><button type="button" class="inline-cancel-btn" style="background:#334155;color:#e2e8f0;border:none;padding:5px 8px;border-radius:6px;font-size:11px;cursor:pointer;">✕</button></div>`;
+      const inp = cell.querySelector('.inline-sku-input');
+      inp.value = current; inp.focus();
+      const saveBtn = cell.querySelector('.inline-save-btn');
+      saveBtn.dataset.rawSku = rawSku; saveBtn.dataset.productName = rawSku;
+      saveBtn.onclick = () => saveAzInlineSku(saveBtn);
+      cell.querySelector('.inline-cancel-btn').onclick = () => { cell.innerHTML = prevHtml; };
+    }
+    async function saveAzInlineSku(btn) {
+      const cell = btn.closest('.clean-sku-cell');
+      const clean_sku = (cell.querySelector('.inline-sku-input')?.value || '').trim();
+      if (!clean_sku) { alert('Please enter a Clean SKU name.'); return; }
+      btn.disabled = true; btn.textContent = '...';
+      const res = await fetch('/api/flipkart/sku-map/resolve', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ raw_sku: btn.dataset.rawSku || '', product_name: btn.dataset.productName || '', clean_sku })
+      });
+      const data = await res.json();
+      if (data.status === 'SUCCESS') {
+        const rawSku = btn.dataset.rawSku || '';
+        cell.innerHTML = `<span class="clean-sku-text" style="color:#e2e8f0;font-weight:600;"></span><span style="margin-left:6px;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(168,85,247,0.18);color:#c084fc;">MANUAL</span><button type="button" class="re-edit-btn" title="Edit Clean SKU" style="margin-left:6px;background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:12px;padding:2px 4px;">✏️</button>`;
+        cell.firstChild.textContent = data.clean_sku;
+        const eb = cell.querySelector('.re-edit-btn');
+        eb.dataset.rawSku = rawSku; eb.dataset.productName = rawSku; eb.dataset.cleanSku = data.clean_sku;
+        eb.onclick = () => editAzInlineSku(eb);
+      } else { alert('Error: ' + (data.message || 'Failed')); btn.disabled = false; btn.textContent = 'Save'; }
+    }
+    async function saveSingleAzBulk(btn) {
+      const inp = btn.closest('.az-bulk-row').querySelector('.az-bulk-input');
+      const clean_sku = (inp?.value || '').trim();
+      if (!clean_sku) { alert('Please enter a Clean SKU name.'); return; }
+      btn.disabled = true; btn.textContent = '...';
+      const res = await fetch('/api/flipkart/sku-map/resolve', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ raw_sku: inp.dataset.rawSku || '', product_name: inp.dataset.productName || '', clean_sku })
+      });
+      const data = await res.json();
+      if (data.status === 'SUCCESS') window.location.reload();
+      else { alert('Error: ' + (data.message || 'Failed')); btn.disabled = false; btn.textContent = 'Save'; }
+    }
+    async function saveAllAzBulkSkus() {
+      const items = [];
+      document.querySelectorAll('.az-bulk-input').forEach(inp => {
+        const val = (inp.value || '').trim();
+        if (val) items.push({ raw_sku: inp.dataset.rawSku || '', product_name: inp.dataset.productName || '', clean_sku: val });
+      });
+      if (!items.length) { alert('Please enter at least one Clean SKU first.'); return; }
+      const btn = document.getElementById('saveAllAzBulkBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Saving...'; }
+      const res = await fetch('/api/flipkart/sku-map/resolve', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items })
+      });
+      const data = await res.json();
+      if (data.status === 'SUCCESS') { alert(`✅ ${data.saved} Clean SKUs saved!`); window.location.reload(); }
+      else { alert('Error: ' + (data.message || 'Failed')); if (btn) { btn.disabled = false; btn.textContent = '💾 Save All Filled'; } }
+    }
+    {% endif %}
+  </script>
 
   <!-- AMAZON PRICE HISTORY CHART -->
   <div class="table-container" style="margin-bottom:24px;padding:18px 20px;">
@@ -115,7 +340,7 @@
   <div class="table-container">
     <div class="table-toolbar">
       <div>
-        <h5 style="margin:0;font-weight:700;color:#fff;">📦 Uploaded Amazon Products Catalog (Total: {{ items|length }})</h5>
+        <h5 style="margin:0;font-weight:700;color:#fff;">📦 Amazon Products Catalog (Total: {{ items|length }})</h5>
       </div>
       <input type="text" id="amazonSearch" oninput="filterAmazon()" placeholder="🔍 Search product or ASIN..." style="background:#0f172a;border:1px solid #334155;color:#fff;padding:7px 12px;border-radius:8px;font-size:13px;min-width:260px;">
     </div>
@@ -144,11 +369,11 @@
               </td>
               <td style="font-weight:600;color:#f3f4f6;">{{ item.name }}</td>
               <td><span class="badge" style="background:#1e293b;color:#fbbf24;font-family:monospace;">{{ item.product_id }}</span></td>
-              <td style="text-align:right;font-weight:800;color:#34d399;">₹{{ "{:,.0f}".format(item.price or 0) }}</td>
+              <td style="text-align:right;font-weight:800;color:#34d399;">{{ item.price|inr }}</td>
               <td style="text-align:right;color:var(--muted);text-decoration:line-through;">
-                {% if item.mrp and item.mrp > (item.price or 0) %}₹{{ "{:,.0f}".format(item.mrp) }}{% else %}-{% endif %}
+                {% if item.mrp and item.mrp > (item.price or 0) %}{{ item.mrp|inr }}{% else %}-{% endif %}
               </td>
-              <td style="text-align:center;color:#fbbf24;font-weight:700;">★ {{ item.rating or '4.2' }}</td>
+              <td style="text-align:center;color:#fbbf24;font-weight:700;">★ {{ item.rating if item.rating is not none else '—' }}</td>
               <td style="text-align:center;">
                 {% if item.in_stock == 0 %}
                   <span class="badge" style="background:rgba(239,68,68,0.2);color:#f87171;">⚠️ Out of Stock</span>
@@ -166,7 +391,7 @@
           {% else %}
             <tr>
               <td colspan="8" style="text-align:center;padding:32px;color:var(--muted);">
-                ℹ️ Abhi koi Amazon products upload nahi hue hain. Upar <b>"📤 Upload Amazon JSON"</b> button se upload karein.
+                ℹ️ No catalog products available yet.{% if is_admin %} Upload the catalog in Admin Uploads.{% endif %}
               </td>
             </tr>
           {% endif %}
@@ -180,17 +405,23 @@
     <div class="table-toolbar" style="background:#0f172a;">
       <div>
         <h5 style="margin:0;font-weight:700;color:#60a5fa;">🎯 Extra ASINs Watchlist (Storefront se alag — {{ watchlist|length }} ASINs)</h5>
-        <div style="font-size:12px;color:var(--muted);">Naye ASINs paste karein aur rozana 1-click me live price check karein (main catalog delete nahi hoga)</div>
+        {% if is_admin %}
+        <div style="font-size:13px;color:#cbd5e1;">Paste ASINs below to run 1-click daily live price checks without affecting your main catalog.</div>
+        {% endif %}
       </div>
+      {% if is_admin %}
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <button id="btnRetryMissing" class="btn btn-sm btn-outline-warning fw-bold" onclick="checkWatchlist(true)">🔄 Retry Missing Only</button>
         <button id="btnCheckWatchlist" class="btn btn-sm btn-primary fw-bold" onclick="checkWatchlist(false)">🔄 Check All Watchlist Prices</button>
       </div>
+      {% endif %}
     </div>
+    {% if is_admin %}
     <div style="padding:12px 20px;border-bottom:1px solid var(--border);display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#0b1220;">
-      <textarea id="watchlistAsinInput" rows="2" placeholder="ASINs paste karein (e.g. B0HQJKXM2H, B0HNKCJSCR)..." style="flex:1;min-width:260px;background:#0f172a;border:1px solid #334155;color:#fff;padding:8px 12px;border-radius:8px;font-size:12px;font-family:monospace;"></textarea>
+      <textarea id="watchlistAsinInput" rows="2" placeholder="Paste ASINs separated by commas or new lines (e.g. B0HQJKXM2H, B0HNKCJSCR)..." style="flex:1;min-width:260px;background:#0f172a;border:1px solid #334155;color:#fff;padding:10px 12px;border-radius:8px;font-size:13px;font-family:monospace;"></textarea>
       <button class="btn btn-sm btn-outline-info fw-bold" onclick="addWatchlistAsins()">➕ Add ASINs</button>
     </div>
+    {% endif %}
     <div class="table-responsive">
       <table>
         <thead>
@@ -215,8 +446,8 @@
             </td>
             <td style="font-weight:600;color:#f3f4f6;">{{ w.name or w.asin }}</td>
             <td><span class="badge" style="background:#1e293b;color:#60a5fa;font-family:monospace;">{{ w.asin }}</span></td>
-            <td style="text-align:right;font-weight:800;color:#34d399;">{% if w.price %}₹{{ "{:,.0f}".format(w.price) }}{% else %}-{% endif %}</td>
-            <td style="text-align:right;color:var(--muted);text-decoration:line-through;">{% if w.mrp and w.mrp > (w.price or 0) %}₹{{ "{:,.0f}".format(w.mrp) }}{% else %}-{% endif %}</td>
+            <td style="text-align:right;font-weight:800;color:#34d399;">{% if w.price %}{{ w.price|inr }}{% else %}-{% endif %}</td>
+            <td style="text-align:right;color:var(--muted);text-decoration:line-through;">{% if w.mrp and w.mrp > (w.price or 0) %}{{ w.mrp|inr }}{% else %}-{% endif %}</td>
             <td style="text-align:center;">
               {% if w.in_stock == 0 %}
                 <span class="badge" style="background:rgba(239,68,68,0.2);color:#f87171;">⚠️ Out of Stock</span>
@@ -236,9 +467,10 @@
   </div>
 
   <script>
+    {% if is_admin %}
     async function addWatchlistAsins() {
       const val = document.getElementById('watchlistAsinInput').value.trim();
-      if (!val) return alert('Pehle ASIN paste karein!');
+      if (!val) return alert('Please paste at least one ASIN first.');
       const res = await fetch('/api/amazon/watchlist/add', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ asins: val })
@@ -270,6 +502,7 @@
         btn.textContent = onlyMissing ? '🔄 Retry Missing Only' : '🔄 Check All Watchlist Prices';
       }
     }
+    {% endif %}
     function filterAmazon() {
       const q = (document.getElementById('amazonSearch').value || '').toLowerCase();
       document.querySelectorAll('.az-row').forEach(r => {
@@ -295,6 +528,7 @@
       } catch (e) {}
     }
     document.addEventListener('DOMContentLoaded', () => loadAmazonChart('ALL'));
+    {% if is_admin %}
     async function uploadAmazonJson(input) {
       const file = input.files && input.files[0];
       if (!file) return;
@@ -314,7 +548,7 @@
       }
     }
     async function clearAmazonCatalog() {
-      if (!confirm('Kya aap saara Amazon catalog data clear karna chahte hain?')) return;
+      if (!confirm('Are you sure you want to clear all Amazon catalog data?')) return;
       const res = await fetch('/api/amazon/clear-catalog', { method: 'POST' });
       const data = await res.json();
       if (res.ok) {
@@ -322,6 +556,7 @@
         location.reload();
       }
     }
+    {% endif %}
   </script>
   {% include '_gemini_widget.html' %}
 </body>
